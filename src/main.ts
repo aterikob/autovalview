@@ -29,6 +29,7 @@ interface Scan {
   card: Card; sport: string; cert: string;
   comps: Comp[];
   aiEstimate?: number; aiConfidence?: string; aiSummary?: string;
+  listings?: { price: number; title: string; source: string; url: string }[]; askAvg?: number; error?: string;
   scpPrice?: number; scpLabel?: string;
   edited: boolean; saved: boolean;
 }
@@ -267,7 +268,8 @@ async function runValuation(my: number) {
   renderSources(q);
   show('updateBtn', false);
   s.comps = s.comps.filter((c) => c.source === 'You'); // keep manual comps, refresh found ones
-  s.aiEstimate = s.scpPrice = undefined;
+  s.aiEstimate = s.scpPrice = s.askAvg = undefined;
+  s.listings = []; s.error = undefined;
   renderComps(); renderValue();
   if (!q) { work('Add the player and set to look up a value.', true); return; }
   const jobs: Promise<void>[] = [];
@@ -280,7 +282,7 @@ async function runValuation(my: number) {
       const p = ps[0].prices.find((x) => x.label === col);
       if (p?.cents) { s.scpPrice = p.cents / 100; s.scpLabel = `${ps[0].name} (${col})`; }
       renderValue(); renderComps();
-    }).catch((e) => { if (my === gen) work(`SportsCardsPro: ${(e as Error).message}`, true); }));
+    }).catch((e) => { if (my === gen) { s.error = s.error ?? `SportsCardsPro: ${(e as Error).message}`; work(`SportsCardsPro: ${(e as Error).message}`, true); } }));
   }
   if (settings.apiKey) {
     msgs.push('sold comps on the web');
@@ -290,9 +292,12 @@ async function runValuation(my: number) {
         price: c.price, date: c.date, source: c.source, note: c.title, url: c.url, match: c.grade_match,
       }))];
       s.aiEstimate = r.estimate > 0 ? r.estimate : undefined;
+      s.listings = (r.listings ?? []).filter((l) => l.price > 0);
+      const asks = s.listings.map((l) => l.price);
+      s.askAvg = r.asking_average > 0 ? r.asking_average : asks.length ? asks.reduce((a, b) => a + b, 0) / asks.length : undefined;
       s.aiConfidence = r.confidence; s.aiSummary = r.summary;
       renderValue(); renderComps();
-    }).catch((e) => { if (my === gen) work(`Comp search: ${explainError(e)}`, true); }));
+    }).catch((e) => { if (my === gen) { s.error = explainError(e); work(`Price search failed: ${s.error}`, true); } }));
   }
   if (!jobs.length) {
     work('Add an Anthropic API key or SportsCardsPro token in Settings for automatic values. Meanwhile, use the links below.', true);
@@ -312,14 +317,18 @@ function work(text: string, warn = false) {
   w.classList.toggle('spin', !warn && /…$/.test(text));
 }
 
-/** Final number: matching sold comps first, then the AI estimate, then the price guide. */
+/** Final number: matching sold comps, then the AI estimate, then the price guide, then asking prices, then near-match sales. */
 function computeValue(s: Scan) {
   const matching = s.comps.filter((c) => c.match !== false);
   const v = value(matching, settings.method);
-  if (v && v.n >= 2) return { est: v.estimate, detail: `From ${v.n} matching sold comps (${v.method}). Range ${money(v.low)} to ${money(v.high)}.`, conf: v.n >= 5 ? 'high' : 'medium' };
-  if (s.aiEstimate) return { est: s.aiEstimate, detail: `Estimate from limited sales data${s.scpPrice ? `. SportsCardsPro guide: ${money(s.scpPrice)}` : ''}.`, conf: s.aiConfidence ?? 'low' };
-  if (s.scpPrice) return { est: s.scpPrice, detail: `SportsCardsPro guide: ${s.scpLabel}.`, conf: 'medium' };
-  if (v) return { est: v.estimate, detail: 'From 1 sold comp.', conf: 'low' };
+  const ask = s.askAvg ? ` Listed now for about ${money(s.askAvg)}.` : '';
+  if (v && v.n >= 2) return { est: v.estimate, label: 'Estimated value', detail: `From ${v.n} matching sales (${v.method}), ${money(v.low)} to ${money(v.high)}.${ask}`, conf: v.n >= 5 ? 'high' : 'medium' };
+  if (s.aiEstimate) return { est: s.aiEstimate, label: 'Estimated value', detail: `Based on limited sales data.${s.scpPrice ? ` SportsCardsPro guide: ${money(s.scpPrice)}.` : ''}${ask}`, conf: s.aiConfidence ?? 'low' };
+  if (s.scpPrice) return { est: s.scpPrice, label: 'Price guide value', detail: `SportsCardsPro guide: ${s.scpLabel}.${ask}`, conf: 'medium' };
+  if (v) return { est: v.estimate, label: 'Estimated value', detail: `From 1 matching sale.${ask}`, conf: 'low' };
+  if (s.askAvg) return { est: s.askAvg, label: 'Average asking price', detail: `No recent sales found, so this is the average of ${s.listings?.length || 'current'} active listings. Cards usually sell below asking.`, conf: 'low' };
+  const near = value(s.comps, settings.method);
+  if (near) return { est: near.estimate, label: 'Rough estimate', detail: `No exact sales found. Based on ${near.n} sales of similar versions.`, conf: 'low' };
   return null;
 }
 
@@ -336,8 +345,15 @@ function renderValue() {
   if (!scan) return;
   renderPlate(scan.card);
   const v = computeValue(scan);
-  $('estValue').textContent = v ? money(v.est) : state === 'busy' || $('workStatus').classList.contains('spin') ? '…' : 'No value yet';
-  $('estDetail').textContent = v ? v.detail + (scan.scpPrice && !v.detail.includes('SportsCardsPro') ? ` SportsCardsPro guide: ${money(scan.scpPrice)}.` : '') : '';
+  const pending = state === 'busy' || $('workStatus').classList.contains('spin');
+  const noKeys = !settings.apiKey && !settings.token;
+  $('valueLabel').textContent = v ? v.label : 'Estimated value';
+  $('estValue').textContent = v ? money(v.est) : pending ? '…' : noKeys ? 'Needs setup' : 'Not found';
+  $('estDetail').innerHTML = v ? esc(v.detail)
+    : pending ? 'Searching sales and listings…'
+    : noKeys ? 'Paste your Anthropic API key in <a href="#" data-goto="settings">Settings</a> on this device to get values.'
+    : scan.error ? `The price search didn't finish: ${esc(scan.error)}`
+    : 'No sales or listings turned up. Check the details, or add a sale you found below.';
   const b = $('confBadge');
   b.textContent = v ? `${v.conf} confidence` : '';
   b.className = `badge ${v ? v.conf : ''}`;
@@ -354,8 +370,15 @@ function renderComps() {
     <span class="sale"><span>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source)}</a>` : esc(c.source)}${c.date ? ` <span class="when">${esc(c.date)}</span>` : ''}</span>
       <span class="muted small clip">${esc(c.note)}${c.match === false ? ' (different version, not counted)' : ''}</span></span>
     <button type="button" class="link" data-del="${i}" aria-label="Remove this sale">✕</button></li>`);
+  if (scan.listings?.length) {
+    rows.push(`<li class="subhead">Listed for sale now${scan.askAvg ? `, average ${money(scan.askAvg)}` : ''}</li>`);
+    for (const l of scan.listings) rows.push(`<li class="listed"><b class="price">${money(l.price)}</b>
+      <span class="sale"><span>${l.url ? `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.source)}</a>` : esc(l.source)} <span class="when">asking</span></span>
+      <span class="muted small clip">${esc(l.title)}</span></span><span></span></li>`);
+  }
   if (scan.scpPrice) rows.push(`<li><b class="price">${money(scan.scpPrice)}</b><span class="sale">SportsCardsPro price guide<span class="muted small clip">${esc(scan.scpLabel)}</span></span><span></span></li>`);
   $('compRows').innerHTML = rows.join('') || '<li class="muted small none">No sales found yet.</li>';
+  ($('compsBox') as HTMLDetailsElement).querySelector('summary')!.firstChild!.textContent = scan.comps.length ? 'Recent sales ' : scan.listings?.length ? 'Listings ' : 'Recent sales ';
   const m = scan.comps.filter((c) => c.match !== false).length;
   $('compCount').textContent = scan.comps.length ? `${m} matching` : '';
 }
@@ -617,7 +640,7 @@ function loadSettings() {
   show('setupHint', needsSetup);
   show('setupDot', needsSetup);
 }
-$('saveSettings').addEventListener('click', () => {
+function saveSettings() {
   settings.apiKey = $<HTMLInputElement>('apiKey').value.trim();
   settings.model = $<HTMLSelectElement>('model').value;
   settings.token = $<HTMLInputElement>('scpToken').value.trim();
@@ -627,7 +650,10 @@ $('saveSettings').addEventListener('click', () => {
   setTimeout(() => ($('settingsMsg').textContent = ''), 2000);
   loadSettings();
   renderValue();
-});
+}
+$('saveSettings').addEventListener('click', saveSettings);
+// Save as you type so a pasted key is never lost by forgetting to tap Save
+for (const id of ['apiKey', 'model', 'scpToken', 'captureBack', 'valMethod']) $(id).addEventListener('change', saveSettings);
 
 // ======================= init =======================
 loadSettings();

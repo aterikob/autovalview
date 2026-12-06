@@ -12,7 +12,8 @@ export interface CardId extends Card {
 }
 
 export interface FoundComp { price: number; date: string; title: string; source: string; url: string; grade_match: boolean }
-export interface CompResearch { comps: FoundComp[]; estimate: number; confidence: 'low' | 'medium' | 'high'; summary: string }
+export interface FoundListing { price: number; title: string; source: string; url: string }
+export interface CompResearch { comps: FoundComp[]; listings: FoundListing[]; asking_average: number; estimate: number; confidence: 'low' | 'medium' | 'high'; summary: string }
 
 const client = (apiKey: string) => new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
 
@@ -90,7 +91,7 @@ const REPORT_TOOL: Anthropic.Beta.BetaTool = {
   input_schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['comps', 'estimate', 'confidence', 'summary'],
+    required: ['comps', 'listings', 'asking_average', 'estimate', 'confidence', 'summary'],
     properties: {
       comps: {
         type: 'array',
@@ -108,7 +109,18 @@ const REPORT_TOOL: Anthropic.Beta.BetaTool = {
           },
         },
       },
-      estimate: { type: 'number', description: 'Fair market value in USD for the exact card and grade.' },
+      listings: {
+        type: 'array',
+        description: 'Current active listings (asking prices) for the same card and grade, up to 8.',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['price', 'title', 'source', 'url'],
+          properties: { price: { type: 'number' }, title: { type: 'string' }, source: { type: 'string' }, url: { type: 'string' } },
+        },
+      },
+      asking_average: { type: 'number', description: 'Average current asking price in USD for the same card and grade, or 0 if none found.' },
+      estimate: { type: 'number', description: 'Fair market value in USD for the exact card and grade. Use 0 only if you found no sales and no listings at all.' },
       confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
       summary: { type: 'string', description: 'One or two sentences on how the estimate was reached.' },
     },
@@ -126,7 +138,10 @@ export async function researchComps(apiKey: string, model: string, query: string
       'Search sold-sales sources such as eBay sold listings, 130point, SportsCardsPro/PriceCharting, PSA Auction Prices Realized, ' +
       'Card Ladder, Goldin and Fanatics Collect. Prefer sales from the last 90 days. Only count the same card, same parallel, ' +
       'and same grade (or raw) as grade matches. Each comp must be one individual sale with its own price; put averages, ranges, ' +
-      'guide values and asking prices in the summary instead. Then call report_comps once with up to 12 comps and your estimate.',
+      'guide values and asking prices in the summary instead. If you find no exact sales, include the closest sales (other grades or parallels) ' +
+      'with grade_match false. Also collect current asking prices of active listings for the same card and grade (eBay, COMC, etc.) ' +
+      'and their average; these matter most when there are no recent sales. Then call report_comps once with up to 12 comps, ' +
+      'up to 8 listings, and your estimate.',
   }];
   for (let turn = 0; turn < 4; turn++) {
     const msg = await c.beta.messages.create({
@@ -134,7 +149,7 @@ export async function researchComps(apiKey: string, model: string, query: string
       max_tokens: 16000,
       ...FALLBACK,
       output_config: { effort: 'medium' },
-      tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 6 }, REPORT_TOOL],
+      tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 8 }, REPORT_TOOL],
       tool_choice: { type: 'auto' },
       messages,
     }, { signal });

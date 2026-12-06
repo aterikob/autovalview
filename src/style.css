@@ -213,3 +213,6 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (max-width: 640px) { .toast { bottom: 96px; } }
 @media (prefers-reduced-motion: reduce) { .progress.spin::before { animation: none; } .frame .hold, .toast, details.section > summary::after { transition: none; } }
+ul.comps li.subhead { display: block; padding: 14px 0 4px; font-weight: 600; font-size: 14px; color: var(--ink-2); border-bottom: 0; }
+ul.comps li.listed .price { color: var(--ink-2); }
+.plate-detail a { color: var(--red); font-weight: 600; }
