@@ -3,13 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0f1115" />
+    <meta name="theme-color" content="#F4F6FB" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%83%8F%3C/text%3E%3C/svg%3E" />
     <title>AutoValView: card camera and comps</title>
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">Auto<span>Val</span>View</div>
+      <div class="brand"><span class="mark" aria-hidden="true"></span>AutoValView</div>
       <nav class="tabs">
         <button data-tab="scan" class="active">Scan</button>
         <button data-tab="collection">Collection <span id="collCount" class="pill">0</span></button>
@@ -55,24 +58,43 @@
 
           <div class="panel result-panel">
             <div id="emptyState" class="empty">
-              <h2>Hold a card in the frame</h2>
-              <p class="muted">It captures on its own when the card is steady, then identifies it and looks up its value. Flip the card right after the front is captured to grab the back too.</p>
-              <p id="setupHint" class="setup hidden">For automatic identification and sold comps, add your Anthropic API key in <a href="#" data-goto="settings">Settings</a>. Without it, the app reads the card's text and gives you search links.</p>
+              <div class="ghost-card" aria-hidden="true"><span></span></div>
+              <h2>Hold a card up to the camera</h2>
+              <p class="muted">Keep it inside the frame for a second. It snaps the photo, figures out the card and shows what it's worth. Flip it right after to add the back.</p>
+              <p id="setupHint" class="setup hidden">To identify cards and pull sold prices automatically, add your Anthropic API key in <a href="#" data-goto="settings">Settings</a>.</p>
             </div>
 
             <div id="result" class="hidden">
-              <div class="value-hero">
-                <div>
-                  <div class="muted small" id="valueLabel">Estimated value</div>
-                  <div class="est" id="estValue">…</div>
-                  <div class="muted small" id="estDetail"></div>
+              <div class="plate">
+                <div class="foil" aria-hidden="true"></div>
+                <div class="plate-head">
+                  <div class="plate-id">
+                    <div class="plate-set" id="plateSet"></div>
+                    <div class="plate-player" id="platePlayer">Identifying…</div>
+                    <div class="plate-par" id="platePar"></div>
+                  </div>
+                  <div class="plate-grade"><span id="plateGrader">Raw</span><b id="plateGrade"></b></div>
                 </div>
-                <span class="badge" id="confBadge"></span>
+                <div class="plate-value">
+                  <div>
+                    <div class="plate-label" id="valueLabel">Estimated value</div>
+                    <div class="est" id="estValue">…</div>
+                  </div>
+                  <span class="badge" id="confBadge"></span>
+                </div>
+                <div class="plate-detail" id="estDetail"></div>
               </div>
               <div class="progress" id="workStatus"></div>
 
-              <h3>Card details <span class="muted small">(edit anything that's wrong)</span></h3>
-              <form id="cardForm" class="fields" autocomplete="off">
+              <div class="actions">
+                <button id="saveBtn" class="primary">Add to collection</button>
+                <button id="listBtn">Create eBay listing</button>
+                <button id="nextBtn" class="ghost">Scan next card</button>
+              </div>
+
+              <details class="section" id="editBox">
+                <summary>Something off? Edit the details</summary>
+                            <form id="cardForm" class="fields" autocomplete="off">
                 <label>Year<input name="year" /></label>
                 <label>Brand / Set<input name="set" /></label>
                 <label class="wide">Player<input name="player" /></label>
@@ -88,25 +110,21 @@
                 <button id="updateBtn" class="primary hidden">Update value</button>
                 <span class="muted small" id="queryOut"></span>
               </div>
+              </details>
 
-              <details class="subpanel" id="compsBox" open>
-                <summary>Sold comps <span class="muted small" id="compCount"></span></summary>
-                <table class="comps"><thead><tr><th>Price</th><th>Date</th><th>Sale</th><th></th></tr></thead><tbody id="compRows"></tbody></table>
+              <details class="section" id="compsBox" open>
+                <summary>Recent sales <span class="muted small" id="compCount"></span></summary>
+                <ul class="comps" id="compRows"></ul>
                 <form id="compForm" class="comp-form">
-                  <input name="price" placeholder="Add a sold price $" inputmode="decimal" required />
+                  <input name="price" placeholder="Add a sale you found ($)" inputmode="decimal" required />
                   <input name="note" placeholder="where / note" />
                   <button>Add</button>
                 </form>
               </details>
               <div id="sourceLinks" class="source-links"></div>
 
-              <div class="actions">
-                <button id="saveBtn" class="primary">Add to collection</button>
-                <button id="listBtn">Create eBay listing</button>
-                <button id="nextBtn">Scan next card</button>
-              </div>
 
-              <div id="listingBox" class="subpanel hidden">
+              <div id="listingBox" class="section listing hidden">
                 <h3>eBay listing draft</h3>
                 <label class="block">Title <span class="muted small" id="titleLen"></span><input id="lTitle" maxlength="80" /></label>
                 <div class="two">

@@ -125,7 +125,8 @@ export async function researchComps(apiKey: string, model: string, query: string
       `Card: ${query}\nCondition: ${grade}\n\n` +
       'Search sold-sales sources such as eBay sold listings, 130point, SportsCardsPro/PriceCharting, PSA Auction Prices Realized, ' +
       'Card Ladder, Goldin and Fanatics Collect. Prefer sales from the last 90 days. Only count the same card, same parallel, ' +
-      'and same grade (or raw) as grade matches. Then call report_comps once with up to 12 comps and your estimate.',
+      'and same grade (or raw) as grade matches. Each comp must be one individual sale with its own price; put averages, ranges, ' +
+      'guide values and asking prices in the summary instead. Then call report_comps once with up to 12 comps and your estimate.',
   }];
   for (let turn = 0; turn < 4; turn++) {
     const msg = await c.beta.messages.create({

@@ -158,8 +158,8 @@ function tick() {
     } else {
       stillMs = 0; holdBar(0);
       if (state === 'hold') state = scan && scan.front ? 'done' : 'search';
-      if (state === 'search') setStatus(s.detail > DETAIL_MIN && s.motion >= STILL ? 'Hold the card still…' : 'Looking for a card…');
-      if (state === 'done') setStatus(blocked ? 'Edits pending: tap Scan next card for a new one' : 'Show the next card any time', 'done');
+      if (state === 'search') setStatus(s.detail > DETAIL_MIN && s.motion >= STILL ? 'Hold it still…' : 'Show me a card');
+      if (state === 'done') setStatus(blocked ? 'Tap Scan next card when you’re ready' : 'Ready for the next card', 'done');
     }
   } else if (state === 'flip') {
     const elapsed = now - flipStart;
@@ -168,7 +168,7 @@ function tick() {
     if (flipMoved && s.motion < STILL && s.detail > DETAIL_MIN && isNew) stillMs += dt; else stillMs = 0;
     holdBar(stillMs / HOLD_MS);
     const left = Math.ceil(((flipMoved ? 7000 : 2500) - elapsed) / 1000);
-    setStatus(flipMoved ? 'Hold the back steady…' : `Front captured. Flip for the back (${left}s)`, 'active');
+    setStatus(flipMoved ? 'Hold the back steady…' : `Got the front. Flip it for the back (${left})`, 'active');
     if (stillMs >= HOLD_MS) {
       scan!.back = captureFrame(video, frameEl);
       scan!.backSig = s.gray;
@@ -218,6 +218,7 @@ async function analyze() {
   const my = ++gen;
   const s = scan;
   showResult();
+  renderPlate(s.card);
   setStatus('Identifying card…', 'busy');
   work('Identifying card…');
   $('estValue').textContent = '…';
@@ -229,8 +230,9 @@ async function analyze() {
       const small = await Promise.all(images.map((i) => shrink(i, 1100, 0.85)));
       const id: CardId = await identifyCard(settings.apiKey, settings.model, small);
       if (my !== gen) return;
-      if (!id.is_card) {
-        ignored.push(s.frontSig!); if (ignored.length > 6) ignored.shift();
+      // Auto-captured views that aren't cards are skipped; an uploaded photo is always shown.
+      if (!id.is_card && s.frontSig && !id.player) {
+        ignored.push(s.frontSig); if (ignored.length > 6) ignored.shift();
         scan = recent.shift() ?? null; renderRecent();
         toast("That didn't look like a card. Try again with the card filling the frame.");
         if (scan) { showResult(); renderAll(); state = 'done'; } else { showEmpty(); state = 'search'; }
@@ -250,10 +252,12 @@ async function analyze() {
     work(`Couldn't identify automatically: ${explainError(e)}. Fill in the details and tap Update value.`, true);
   }
   fillForm(s.card);
+  renderPlate(s.card);
+  ($('editBox') as HTMLDetailsElement).open = !s.card.player;
   state = 'done';
-  setStatus('Valuing…', 'busy');
+  setStatus('Checking prices…', 'busy');
   await runValuation(my);
-  if (my === gen) setStatus('Show the next card any time', 'done');
+  if (my === gen) setStatus('Ready for the next card', 'done');
 }
 
 async function runValuation(my: number) {
@@ -319,8 +323,18 @@ function computeValue(s: Scan) {
   return null;
 }
 
+function renderPlate(c: Card) {
+  $('plateSet').textContent = [c.year, c.set, c.number && `#${c.number}`].filter(Boolean).join(' ');
+  $('platePlayer').textContent = c.player || (state === 'busy' ? 'Identifying…' : 'Unknown player');
+  $('platePar').textContent = c.parallel;
+  $('plateGrader').textContent = c.grader || 'Raw';
+  $('plateGrade').textContent = c.grader ? c.grade : '';
+  $('plateGrade').classList.toggle('hidden', !c.grader);
+}
+
 function renderValue() {
   if (!scan) return;
+  renderPlate(scan.card);
   const v = computeValue(scan);
   $('estValue').textContent = v ? money(v.est) : state === 'busy' || $('workStatus').classList.contains('spin') ? '…' : 'No value yet';
   $('estDetail').textContent = v ? v.detail + (scan.scpPrice && !v.detail.includes('SportsCardsPro') ? ` SportsCardsPro guide: ${money(scan.scpPrice)}.` : '') : '';
@@ -328,21 +342,22 @@ function renderValue() {
   b.textContent = v ? `${v.conf} confidence` : '';
   b.className = `badge ${v ? v.conf : ''}`;
   // glanceable value on the camera view (handy on phones where the details are below)
-  $('liveName').textContent = [scan.card.player, scan.card.grader && `${scan.card.grader} ${scan.card.grade}`].filter(Boolean).join(' · ') || 'Card';
+  $('liveName').textContent = [scan.card.player, scan.card.grader && `${scan.card.grader} ${scan.card.grade}`].filter(Boolean).join(', ') || 'Card';
   $('livePrice').textContent = $('estValue').textContent ?? '';
   show('liveValue', true);
 }
 
 function renderComps() {
   if (!scan) return;
-  const rows = scan.comps.map((c, i) => `<tr class="${c.match === false ? 'nomatch' : ''}">
-    <td class="num">${money(c.price)}</td><td class="nowrap">${esc(c.date)}</td>
-    <td>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source)}</a>` : esc(c.source)}
-      <div class="muted small clip">${esc(c.note)}${c.match === false ? ' · not an exact match' : ''}</div></td>
-    <td><button type="button" class="link" data-del="${i}" aria-label="Remove">✕</button></td></tr>`);
-  if (scan.scpPrice) rows.push(`<tr><td class="num">${money(scan.scpPrice)}</td><td class="nowrap">guide</td><td>SportsCardsPro<div class="muted small">${esc(scan.scpLabel)}</div></td><td></td></tr>`);
-  $('compRows').innerHTML = rows.join('') || '<tr><td colspan="4" class="muted small">No sold comps yet.</td></tr>';
-  $('compCount').textContent = scan.comps.length ? `(${scan.comps.filter((c) => c.match !== false).length} matching of ${scan.comps.length})` : '';
+  const rows = scan.comps.map((c, i) => `<li class="${c.match === false ? 'nomatch' : ''}">
+    <b class="price">${money(c.price)}</b>
+    <span class="sale"><span>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source)}</a>` : esc(c.source)}${c.date ? ` <span class="when">${esc(c.date)}</span>` : ''}</span>
+      <span class="muted small clip">${esc(c.note)}${c.match === false ? ' (different version, not counted)' : ''}</span></span>
+    <button type="button" class="link" data-del="${i}" aria-label="Remove this sale">✕</button></li>`);
+  if (scan.scpPrice) rows.push(`<li><b class="price">${money(scan.scpPrice)}</b><span class="sale">SportsCardsPro price guide<span class="muted small clip">${esc(scan.scpLabel)}</span></span><span></span></li>`);
+  $('compRows').innerHTML = rows.join('') || '<li class="muted small none">No sales found yet.</li>';
+  const m = scan.comps.filter((c) => c.match !== false).length;
+  $('compCount').textContent = scan.comps.length ? `${m} matching` : '';
 }
 $('compRows').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-del]');
@@ -363,7 +378,7 @@ $<HTMLFormElement>('compForm').addEventListener('submit', (e) => {
 });
 
 function renderSources(q: string) {
-  $('sourceLinks').innerHTML = q ? `<span class="muted small">Check:</span> ` + SOURCES.map((s) =>
+  $('sourceLinks').innerHTML = q ? `<span class="muted small">Look it up on</span> ` + SOURCES.map((s) =>
     `<a class="src" data-id="${s.id}" href="${esc(s.url(q))}" target="_blank" rel="noopener noreferrer" title="${esc(s.what)}">${s.name}</a>`).join('') : '';
 }
 $('sourceLinks').addEventListener('click', async (e) => {
@@ -390,6 +405,7 @@ function onEdit() {
   scan.card = readForm();
   scan.edited = true;
   show('updateBtn', true);
+  renderPlate(scan.card);
   $('queryOut').textContent = `Search: ${buildQuery(scan.card)}`;
   if ($('listingBox').classList.contains('hidden') === false) renderListing();
 }
@@ -465,7 +481,7 @@ $('nextBtn').addEventListener('click', () => {
   state = 'search';
   showEmpty();
   renderRecent();
-  setStatus('Looking for a card…');
+  setStatus('Show me a card');
 });
 
 // ======================= collection =======================
@@ -498,8 +514,8 @@ async function renderCollection() {
     ? cards.map((c) => `<div class="card-item">
         ${c.front ? `<img src="${c.front}" alt="" />` : '<div class="noimg">No photo</div>'}
         <div class="info"><b>${esc(c.card.player || 'Unnamed card')}</b>
-          <div class="muted small">${esc([c.card.year, c.card.set, c.card.number && '#' + c.card.number, c.card.parallel, c.card.grader && `${c.card.grader} ${c.card.grade}`].filter(Boolean).join(' · '))}</div>
-          <div class="est-sm">${c.estimate ? money(c.estimate) : '<span class="muted">No value yet</span>'} <span class="muted small">${c.comps.length} comps</span></div>
+          <div class="muted small">${esc([c.card.year, c.card.set, c.card.number && '#' + c.card.number].filter(Boolean).join(' '))}</div><div class="muted small">${esc([c.card.parallel, c.card.grader ? `${c.card.grader} ${c.card.grade}` : 'Raw'].filter(Boolean).join(', '))}</div>
+          <div class="est-sm">${c.estimate ? money(c.estimate) : '<span class="muted">No value yet</span>'}</div>
           <div class="row"><button class="small" data-open="${c.id}">Open</button><button class="small link" data-remove="${c.id}">Delete</button></div>
         </div></div>`).join('')
     : '<p class="muted">No cards saved yet.</p>';
