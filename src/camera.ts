@@ -91,6 +91,15 @@ export function captureFrame(video: HTMLVideoElement, frameEl: HTMLElement): str
   return c.toDataURL('image/jpeg', 0.92);
 }
 
+/** Whole camera frame, downscaled, for identification (the card may sit partly outside the guide frame). */
+export function captureFull(video: HTMLVideoElement, maxSide = 1400): string {
+  const s = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(video.videoWidth * s); c.height = Math.round(video.videoHeight * s);
+  c.getContext('2d')!.drawImage(video, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.88);
+}
+
 export function fileToDataUrl(file: File): Promise<string> {
   return new Promise((res, rej) => {
     const r = new FileReader();

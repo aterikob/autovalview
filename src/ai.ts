@@ -78,7 +78,8 @@ export async function identifyCard(apiKey: string, model: string, images: string
             'the player, the variation or parallel (color, refractor, insert name, rookie, auto, serial number), and the card number ' +
             '(usually printed on the back, often in a corner). Read the slab label if graded. Use your knowledge of card designs ' +
             'to fill in the set and parallel when not printed. Photos come from a phone camera and may be angled or have glare: ' +
-            'set is_card true whenever any part of a trading card is visible, and give your best reading of each field.',
+            'set is_card true whenever any part of a trading card is visible, and give your best reading of each field. ' +
+            'If several cards are visible, identify the most prominent one nearest the center.',
         },
       ],
     }],

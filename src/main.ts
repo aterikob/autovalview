@@ -1,5 +1,5 @@
 import './style.css';
-import { listCameras, startCamera, stopCamera, getCaps, setTorch, setZoom, captureFrame, fileToDataUrl, shrink } from './camera';
+import { listCameras, startCamera, stopCamera, getCaps, setTorch, setZoom, captureFrame, captureFull, fileToDataUrl, shrink } from './camera';
 import { Detector, diff } from './detector';
 import { readText, guessFields, chipsFrom } from './ocr';
 import { identifyCard, researchComps, explainError, type CardId } from './ai';
@@ -24,7 +24,7 @@ function toast(msg: string) {
 // ======================= scan record =======================
 interface Scan {
   id: string;
-  front?: string; back?: string;
+  front?: string; back?: string; frontFull?: string; backFull?: string;
   frontSig?: Float32Array; backSig?: Float32Array;
   card: Card; sport: string; cert: string;
   comps: Comp[];
@@ -177,6 +177,7 @@ function tick() {
     setStatus(flipMoved ? 'Hold the back steady…' : `Got the front. Flip it for the back (${left})`, 'active');
     if (stillMs >= HOLD_MS) {
       scan!.back = captureFrame(video, frameEl);
+      scan!.backFull = captureFull(video);
       scan!.backSig = s.gray;
       showShots();
       flash();
@@ -196,6 +197,7 @@ function captureFront(sig: Float32Array) {
   // A second card view shortly after the first, before any edits or saving, is the other side of the same card.
   if (scan && scan.front && !scan.back && !scan.saved && !scan.edited && scan.at && performance.now() - scan.at < 45000) {
     scan.back = captureFrame(video, frameEl);
+    scan.backFull = captureFull(video);
     scan.backSig = sig;
     stillMs = 0; holdBar(0); flash(); showShots();
     toast('Added the other side. Re-checking the card…');
@@ -204,7 +206,7 @@ function captureFront(sig: Float32Array) {
   }
   archiveCurrent();
   scan = {
-    id: crypto.randomUUID(), front: captureFrame(video, frameEl), frontSig: sig,
+    id: crypto.randomUUID(), front: captureFrame(video, frameEl), frontFull: captureFull(video), frontSig: sig,
     card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false, at: performance.now(),
   };
   stillMs = 0;
@@ -242,7 +244,8 @@ async function analyze() {
   const images = [s.front, s.back].filter(Boolean) as string[];
   try {
     if (settings.apiKey) {
-      const small = await Promise.all(images.map((i) => shrink(i, 1100, 0.85)));
+      const full = [s.frontFull ?? s.front, s.backFull ?? s.back].filter(Boolean) as string[];
+      const small = await Promise.all(full.map((i) => shrink(i, 1400, 0.85)));
       const id: CardId = await identifyCard(settings.apiKey, settings.model, small);
       if (my !== gen) return;
       // Auto-captured views that aren't cards are skipped; an uploaded photo is always shown.
