@@ -142,6 +142,7 @@ function seenBefore(g: Float32Array) {
   const refs = [...ignored];
   if (scan?.frontSig) refs.push(scan.frontSig);
   if (scan?.backSig) refs.push(scan.backSig);
+  for (const r of recent) { if (r.frontSig) refs.push(r.frontSig); if (r.backSig) refs.push(r.backSig); } // already scanned
   return refs.some((r) => diff(g, r) < NEW_SCENE);
 }
 
@@ -193,28 +194,63 @@ function flash() {
   setTimeout(() => v.classList.remove('flash'), 160);
 }
 
+const lastName = (p: string) => p.toLowerCase().replace(/[^a-z\s]/g, '').trim().split(/\s+/).pop() ?? '';
+/** True if a single-photo identification looks like the same card as the current scan (e.g. its back). */
+function sameCard(a: Card, b: Card, secondsApart: number) {
+  if (a.player && b.player) return lastName(a.player) === lastName(b.player);
+  if (a.number && b.number) return a.number.replace(/^#/, '').toLowerCase() === b.number.replace(/^#/, '').toLowerCase();
+  return secondsApart < 10; // unreadable side shown right after: assume the flip
+}
+
 function captureFront(sig: Float32Array) {
-  // A second card view shortly after the first, before any edits or saving, is the other side of the same card.
-  if (scan && scan.front && !scan.back && !scan.saved && !scan.edited && scan.at && performance.now() - scan.at < 45000) {
-    scan.back = captureFrame(video, frameEl);
-    scan.backFull = captureFull(video);
-    scan.backSig = sig;
-    stillMs = 0; holdBar(0); flash(); showShots();
-    toast('Added the other side. Re-checking the card…');
-    analyze();
-    return;
-  }
+  const crop = captureFrame(video, frameEl);
+  const full = captureFull(video);
+  stillMs = 0; holdBar(0); flash();
+  const prev = scan;
+  const canPair = !!(prev && prev.front && !prev.back && !prev.saved && !prev.edited && prev.at && performance.now() - prev.at < 60000
+    && settings.apiKey && settings.captureBack && prev.card.player);
+  if (canPair) { checkOtherSide(prev!, crop, full, sig); return; }
+  newScan(crop, full, sig);
+  analyze();
+}
+
+function newScan(crop: string, full: string, sig: Float32Array) {
   archiveCurrent();
   scan = {
-    id: crypto.randomUUID(), front: captureFrame(video, frameEl), frontFull: captureFull(video), frontSig: sig,
+    id: crypto.randomUUID(), front: crop, frontFull: full, frontSig: sig,
     card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false, at: performance.now(),
   };
-  stillMs = 0;
-  holdBar(0);
-  flash();
   showShots();
-  if (settings.captureBack) { state = 'flip'; flipStart = performance.now(); flipMoved = false; }
-  else analyze();
+  renderRecent();
+}
+
+/** A second view shortly after the first: identify it alone, and only join it to the last card if it's the same card. */
+async function checkOtherSide(prev: Scan, crop: string, full: string, sig: Float32Array) {
+  state = 'busy';
+  const my = ++gen;
+  setStatus('Checking this card…', 'busy');
+  try {
+    const id = await identifyCard(settings.apiKey, settings.model, [await shrink(full, 1400, 0.85)]);
+    if (my !== gen) return;
+    const one: Card = { year: id.year, set: id.set, player: id.player, number: id.number, parallel: id.parallel, grader: id.grader, grade: id.grade };
+    if (id.is_card && sameCard(prev.card, one, (performance.now() - (prev.at ?? 0)) / 1000)) {
+      scan = prev;
+      prev.back = crop; prev.backFull = full; prev.backSig = sig;
+      showShots();
+      toast('Added the other side of this card.');
+      analyze(true);
+    } else if (!id.is_card && !id.player) {
+      ignored.push(sig); ignored = ignored.slice(-6);
+      state = 'done'; finishStatus();
+    } else {
+      newScan(crop, full, sig);
+      analyze(false, id);
+    }
+  } catch (e) {
+    if (my !== gen) return;
+    newScan(crop, full, sig);
+    analyze();
+  }
 }
 
 /** Keep the previous unsaved result in "Recent scans" so an auto-scan never loses work. */
@@ -228,8 +264,9 @@ function archiveCurrent() {
 }
 
 // ======================= analysis =======================
-async function analyze() {
+async function analyze(refine = false, preId?: CardId) {
   if (!scan) return;
+  const prevQuery = refine ? buildQuery(scan.card) : '';
   state = 'busy';
   holdBar(0);
   const my = ++gen;
@@ -245,8 +282,7 @@ async function analyze() {
   try {
     if (settings.apiKey) {
       const full = [s.frontFull ?? s.front, s.backFull ?? s.back].filter(Boolean) as string[];
-      const small = await Promise.all(full.map((i) => shrink(i, 1400, 0.85)));
-      const id: CardId = await identifyCard(settings.apiKey, settings.model, small);
+      const id: CardId = preId ?? await identifyCard(settings.apiKey, settings.model, await Promise.all(full.map((i) => shrink(i, 1400, 0.85))));
       if (my !== gen) return;
       // Auto-captured views that aren't cards are skipped; an uploaded photo is always shown.
       if (!id.is_card && s.frontSig && !id.player) {
@@ -275,6 +311,10 @@ async function analyze() {
   renderPlate(s.card);
   ($('editBox') as HTMLDetailsElement).open = !s.card.player;
   state = 'done';
+  if (refine && buildQuery(s.card) === prevQuery && (s.comps.length || s.askAvg || s.scpPrice)) {
+    renderComps(); renderValue(); finishStatus();
+    return;
+  }
   doneMsg = { text: `${s.card.player || 'Card'}: checking prices…`, kind: 'busy' };
   setStatus(doneMsg.text, doneMsg.kind);
   await runValuation(my);
