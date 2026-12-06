@@ -31,7 +31,7 @@ interface Scan {
   aiEstimate?: number; aiConfidence?: string; aiSummary?: string;
   listings?: { price: number; title: string; source: string; url: string }[]; askAvg?: number; error?: string;
   scpPrice?: number; scpLabel?: string;
-  edited: boolean; saved: boolean; at?: number;
+  edited: boolean; saved: boolean; at?: number; valToken?: number; pending?: boolean;
 }
 const blankCard = (): Card => ({ year: '', set: '', player: '', number: '', parallel: '', grader: '', grade: '' });
 let scan: Scan | null = null;
@@ -229,6 +229,7 @@ async function checkOtherSide(prev: Scan, crop: string, full: string, sig: Float
   state = 'busy';
   const my = ++gen;
   setStatus('Checking this card…', 'busy');
+  show('liveValue', false);
   try {
     const id = await identifyCard(settings.apiKey, settings.model, [await shrink(full, 1400, 0.85)]);
     if (my !== gen) return;
@@ -311,18 +312,22 @@ async function analyze(refine = false, preId?: CardId) {
   renderPlate(s.card);
   ($('editBox') as HTMLDetailsElement).open = !s.card.player;
   state = 'done';
-  if (refine && buildQuery(s.card) === prevQuery && (s.comps.length || s.askAvg || s.scpPrice)) {
+  if (refine && buildQuery(s.card) === prevQuery && (s.pending || s.comps.length || s.askAvg || s.scpPrice)) {
     renderComps(); renderValue(); finishStatus();
     return;
   }
   doneMsg = { text: `${s.card.player || 'Card'}: checking prices…`, kind: 'busy' };
   setStatus(doneMsg.text, doneMsg.kind);
+  const mineScan = scan;
   await runValuation(my);
-  if (my === gen) finishStatus();
+  if (scan === mineScan) finishStatus();
 }
 
 async function runValuation(my: number) {
   const s = scan!;
+  s.valToken = my; s.pending = true;
+  const mine = () => s.valToken === my; // a newer lookup for this card replaces this one
+  const paint = () => { if (s === scan) { renderValue(); renderComps(); } else renderRecent(); };
   const q = buildQuery(s.card);
   $('queryOut').textContent = q ? `Search: ${q}` : '';
   renderSources(q);
@@ -337,17 +342,17 @@ async function runValuation(my: number) {
   if (settings.token) {
     msgs.push('SportsCardsPro');
     jobs.push(scpSearch(settings.token, buildQuery({ ...s.card, grader: '', grade: '' })).then((ps) => {
-      if (my !== gen || !ps.length) return;
+      if (!mine() || !ps.length) return;
       const col = scpColumnFor(s.card.grader, s.card.grade);
       const p = ps[0].prices.find((x) => x.label === col);
       if (p?.cents) { s.scpPrice = p.cents / 100; s.scpLabel = `${ps[0].name} (${col})`; }
-      renderValue(); renderComps();
-    }).catch((e) => { if (my === gen) { s.error = s.error ?? `SportsCardsPro: ${(e as Error).message}`; work(`SportsCardsPro: ${(e as Error).message}`, true); } }));
+      paint();
+    }).catch((e) => { if (mine()) { s.error = s.error ?? `SportsCardsPro: ${(e as Error).message}`; if (s === scan) work(`SportsCardsPro: ${(e as Error).message}`, true); } }));
   }
   if (settings.apiKey) {
     msgs.push('sold comps on the web');
     jobs.push(researchComps(settings.apiKey, settings.model, q, s.card).then((r) => {
-      if (my !== gen) return;
+      if (!mine()) return;
       s.comps = [...s.comps, ...r.comps.filter((c) => c.price > 0).map((c) => ({
         price: c.price, date: c.date, source: c.source, note: c.title, url: c.url, match: c.grade_match,
       }))];
@@ -356,8 +361,8 @@ async function runValuation(my: number) {
       const asks = s.listings.map((l) => l.price);
       s.askAvg = r.asking_average > 0 ? r.asking_average : asks.length ? asks.reduce((a, b) => a + b, 0) / asks.length : undefined;
       s.aiConfidence = r.confidence; s.aiSummary = r.summary;
-      renderValue(); renderComps();
-    }).catch((e) => { if (my === gen) { s.error = explainError(e); work(`Price search failed: ${s.error}`, true); } }));
+      paint();
+    }).catch((e) => { if (mine()) { s.error = explainError(e); if (s === scan) work(`Price search failed: ${s.error}`, true); } }));
   }
   if (!jobs.length) {
     work('Add an Anthropic API key or SportsCardsPro token in Settings for automatic values. Meanwhile, use the links below.', true);
@@ -366,8 +371,9 @@ async function runValuation(my: number) {
   }
   work(`Checking ${msgs.join(' and ')}…`);
   await Promise.all(jobs);
-  if (my === gen && !$('workStatus').classList.contains('warn')) work(s.aiSummary ?? '');
-  renderValue();
+  if (!mine()) return;
+  s.pending = false;
+  if (s === scan) { if (!$('workStatus').classList.contains('warn')) work(s.aiSummary ?? ''); renderValue(); } else renderRecent();
 }
 
 function finishStatus() {
@@ -433,7 +439,7 @@ function renderValue() {
   if (!scan) return;
   renderPlate(scan.card);
   const v = computeValue(scan);
-  const pending = state === 'busy' || $('workStatus').classList.contains('spin');
+  const pending = !!scan.pending || state === 'busy' || $('workStatus').classList.contains('spin');
   const noKeys = !settings.apiKey && !settings.token;
   $('valueLabel').textContent = v ? v.label : 'Estimated value';
   $('estValue').textContent = v ? money(v.est) : pending ? '…' : noKeys ? 'Needs setup' : 'Not found';
@@ -535,8 +541,9 @@ $('updateBtn').addEventListener('click', async () => {
   scan.card = readForm();
   const my = ++gen;
   doneMsg = { text: `${scan.card.player || 'Card'}: checking prices…`, kind: 'busy' };
+  const mineScan = scan;
   await runValuation(my);
-  if (my === gen) finishStatus();
+  if (scan === mineScan) finishStatus();
 });
 
 // ======================= result panel =======================
@@ -569,7 +576,7 @@ function renderRecent() {
     return `<button class="recent-item" data-recent="${r.id}">
       ${r.front ? `<img src="${r.front}" alt="" />` : ''}
       <span><b>${esc(r.card.player || 'Unidentified')}</b><br><span class="muted small">${esc([r.card.year, r.card.set].filter(Boolean).join(' '))}</span><br>
-      <span class="est-sm">${v ? money(v.est) : ''}</span>${r.saved ? ' <span class="muted small">saved</span>' : ''}</span></button>`;
+      <span class="est-sm">${v ? money(v.est) : r.pending ? '<span class="muted small">checking…</span>' : ''}</span>${r.saved ? ' <span class="muted small">saved</span>' : ''}</span></button>`;
   }).join('');
 }
 $('recent').addEventListener('click', (e) => {
