@@ -73,9 +73,12 @@ export async function identifyCard(apiKey: string, model: string, images: string
         ...imageBlocks(images),
         {
           type: 'text',
-          text: `Identify this sports or trading card${images.length > 1 ? ' (front and back photos)' : ''} for a price lookup. ` +
-            'Read the slab label if graded. Use card design knowledge to fill in the set and parallel when not printed, ' +
-            'but leave a field empty rather than guess wildly.',
+          text: `Identify this sports or trading card for a price lookup. ${images.length > 1 ? 'The photos are the front and back of the same card. ' : 'The photo may show the front or the back. '}` +
+            'Work out: the brand and product (Topps, Panini, Upper Deck, Bowman, Leaf, etc. plus the set such as Prizm, Chrome, Optic), ' +
+            'the player, the variation or parallel (color, refractor, insert name, rookie, auto, serial number), and the card number ' +
+            '(usually printed on the back, often in a corner). Read the slab label if graded. Use your knowledge of card designs ' +
+            'to fill in the set and parallel when not printed. Photos come from a phone camera and may be angled or have glare: ' +
+            'set is_card true whenever any part of a trading card is visible, and give your best reading of each field.',
         },
       ],
     }],

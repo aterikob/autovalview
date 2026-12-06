@@ -216,3 +216,5 @@ a.button { text-decoration: none; display: inline-flex; align-items: center; }
 ul.comps li.subhead { display: block; padding: 14px 0 4px; font-weight: 600; font-size: 14px; color: var(--ink-2); border-bottom: 0; }
 ul.comps li.listed .price { color: var(--ink-2); }
 .plate-detail a { color: var(--red); font-weight: 600; }
+.status { cursor: pointer; }
+.status.error { background: var(--red); color: #fff; white-space: normal; text-align: center; }

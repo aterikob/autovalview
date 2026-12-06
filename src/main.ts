@@ -31,12 +31,13 @@ interface Scan {
   aiEstimate?: number; aiConfidence?: string; aiSummary?: string;
   listings?: { price: number; title: string; source: string; url: string }[]; askAvg?: number; error?: string;
   scpPrice?: number; scpLabel?: string;
-  edited: boolean; saved: boolean;
+  edited: boolean; saved: boolean; at?: number;
 }
 const blankCard = (): Card => ({ year: '', set: '', player: '', number: '', parallel: '', grader: '', grade: '' });
 let scan: Scan | null = null;
 const recent: Scan[] = [];
-let gen = 0; // increments per analysis so stale async results are dropped
+let gen = 0;
+let doneMsg = { text: 'Ready for the next card', kind: 'done' }; // increments per analysis so stale async results are dropped
 
 // ======================= tabs =======================
 function goTab(name: string) {
@@ -131,6 +132,10 @@ function setStatus(text: string, kind = '') {
   s.textContent = text;
   s.className = `status ${kind}`;
 }
+$('scanStatus').addEventListener('click', () => {
+  if (!settings.apiKey && !settings.token) goTab('settings');
+  else if (scan) $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 function holdBar(frac: number) { $('holdBar').style.transform = `scaleX(${Math.max(0, Math.min(1, frac))})`; }
 
 function seenBefore(g: Float32Array) {
@@ -160,7 +165,7 @@ function tick() {
       stillMs = 0; holdBar(0);
       if (state === 'hold') state = scan && scan.front ? 'done' : 'search';
       if (state === 'search') setStatus(s.detail > DETAIL_MIN && s.motion >= STILL ? 'Hold it still…' : 'Show me a card');
-      if (state === 'done') setStatus(blocked ? 'Tap Scan next card when you’re ready' : 'Ready for the next card', 'done');
+      if (state === 'done') setStatus(blocked ? 'Tap Scan next card when you’re ready' : doneMsg.text, doneMsg.kind);
     }
   } else if (state === 'flip') {
     const elapsed = now - flipStart;
@@ -188,10 +193,19 @@ function flash() {
 }
 
 function captureFront(sig: Float32Array) {
+  // A second card view shortly after the first, before any edits or saving, is the other side of the same card.
+  if (scan && scan.front && !scan.back && !scan.saved && !scan.edited && scan.at && performance.now() - scan.at < 45000) {
+    scan.back = captureFrame(video, frameEl);
+    scan.backSig = sig;
+    stillMs = 0; holdBar(0); flash(); showShots();
+    toast('Added the other side. Re-checking the card…');
+    analyze();
+    return;
+  }
   archiveCurrent();
   scan = {
     id: crypto.randomUUID(), front: captureFrame(video, frameEl), frontSig: sig,
-    card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false,
+    card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false, at: performance.now(),
   };
   stillMs = 0;
   holdBar(0);
@@ -250,15 +264,18 @@ async function analyze() {
     }
   } catch (e) {
     if (my !== gen) return;
-    work(`Couldn't identify automatically: ${explainError(e)}. Fill in the details and tap Update value.`, true);
+    s.error = explainError(e);
+    work(`Couldn't identify the card: ${s.error}`, true);
+    setStatus(`Couldn't identify: ${s.error}`, 'error');
   }
   fillForm(s.card);
   renderPlate(s.card);
   ($('editBox') as HTMLDetailsElement).open = !s.card.player;
   state = 'done';
-  setStatus('Checking prices…', 'busy');
+  doneMsg = { text: `${s.card.player || 'Card'}: checking prices…`, kind: 'busy' };
+  setStatus(doneMsg.text, doneMsg.kind);
   await runValuation(my);
-  if (my === gen) setStatus('Ready for the next card', 'done');
+  if (my === gen) finishStatus();
 }
 
 async function runValuation(my: number) {
@@ -308,6 +325,17 @@ async function runValuation(my: number) {
   await Promise.all(jobs);
   if (my === gen && !$('workStatus').classList.contains('warn')) work(s.aiSummary ?? '');
   renderValue();
+}
+
+function finishStatus() {
+  if (!scan) return;
+  const v = computeValue(scan);
+  if (!settings.apiKey && !settings.token) doneMsg = { text: 'Tap here to add your API key', kind: 'error' };
+  else if (v) doneMsg = { text: `${scan.card.player || 'Card'}: ${money(v.est)}`, kind: 'done' };
+  else if (scan.error) doneMsg = { text: `Error: ${scan.error}`, kind: 'error' };
+  else if (!scan.card.player) doneMsg = { text: "Couldn't read the card. Try closer, with less glare", kind: 'error' };
+  else doneMsg = { text: `${scan.card.player}: no prices found`, kind: 'error' };
+  setStatus(doneMsg.text, doneMsg.kind);
 }
 
 function work(text: string, warn = false) {
@@ -446,7 +474,9 @@ $('updateBtn').addEventListener('click', async () => {
   if (!scan) return;
   scan.card = readForm();
   const my = ++gen;
+  doneMsg = { text: `${scan.card.player || 'Card'}: checking prices…`, kind: 'busy' };
   await runValuation(my);
+  if (my === gen) finishStatus();
 });
 
 // ======================= result panel =======================
@@ -502,6 +532,7 @@ $('nextBtn').addEventListener('click', () => {
   ignored = ignored.slice(-6);
   scan = null;
   state = 'search';
+  doneMsg = { text: 'Ready for the next card', kind: 'done' };
   showEmpty();
   renderRecent();
   setStatus('Show me a card');
@@ -656,6 +687,12 @@ $('saveSettings').addEventListener('click', saveSettings);
 for (const id of ['apiKey', 'model', 'scpToken', 'captureBack', 'valMethod']) $(id).addEventListener('change', saveSettings);
 
 // ======================= init =======================
+// One-tap setup: a link ending in #key=... saves the key on this device, then removes it from the address bar.
+if (location.hash.startsWith('#key=')) {
+  const k = decodeURIComponent(location.hash.slice(5)).trim();
+  if (k) { settings.apiKey = k; setTimeout(() => toast('API key saved on this device.'), 300); }
+  history.replaceState(null, '', location.pathname + location.search);
+}
 loadSettings();
 updateCount();
 refreshCameraList().catch(() => {}).then(start);
