@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f1115" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%83%8F%3C/text%3E%3C/svg%3E" />
+    <title>AutoValView: card camera and comps</title>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">Auto<span>Val</span>View</div>
+      <nav class="tabs">
+        <button data-tab="scan" class="active">Scan</button>
+        <button data-tab="collection">Collection <span id="collCount" class="pill">0</span></button>
+        <button data-tab="settings">Settings</button>
+      </nav>
+    </header>
+
+    <main>
+      <!-- SCAN -->
+      <section id="tab-scan" class="tab active">
+        <div class="grid">
+          <div class="panel camera-panel">
+            <div class="cam-controls">
+              <select id="cameraSelect" aria-label="Camera"></select>
+              <select id="resSelect" aria-label="Resolution">
+                <option value="1280x720">720p</option>
+                <option value="1920x1080" selected>1080p</option>
+                <option value="3840x2160">4K (if supported)</option>
+              </select>
+              <button id="startBtn" class="primary">Start camera</button>
+            </div>
+            <div class="viewport" id="viewport">
+              <video id="video" playsinline muted autoplay></video>
+              <div class="frame" id="frame"><span>Line the card up inside the frame</span></div>
+              <div class="placeholder" id="camPlaceholder">
+                <p>Pick a camera and press <b>Start camera</b>.</p>
+                <p class="muted">Works with phone, laptop, and USB or accessory cameras. You can also upload a photo.</p>
+              </div>
+            </div>
+            <div class="cam-controls">
+              <label class="toggle"><input type="checkbox" id="orientToggle" /> Landscape card</label>
+              <label class="toggle hidden" id="torchWrap"><input type="checkbox" id="torchToggle" /> Light</label>
+              <label class="zoom hidden" id="zoomWrap">Zoom <input type="range" id="zoomRange" /></label>
+            </div>
+            <div class="cam-controls">
+              <button id="captureFront" class="primary" disabled>Capture front</button>
+              <button id="captureBack" disabled>Capture back</button>
+              <label class="button">Upload photo<input type="file" id="uploadInput" accept="image/*" hidden /></label>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>Captured</h2>
+            <div class="shots">
+              <figure><img id="shotFront" alt="" /><figcaption>Front</figcaption></figure>
+              <figure><img id="shotBack" alt="" /><figcaption>Back</figcaption></figure>
+            </div>
+            <div class="row">
+              <button id="ocrBtn" disabled>Read text (OCR)</button>
+              <span id="ocrStatus" class="muted"></span>
+            </div>
+            <div id="ocrChips" class="chips" title="Tap a word to add it to the Player field"></div>
+
+            <h2>Card details</h2>
+            <form id="cardForm" class="fields" autocomplete="off">
+              <label>Year<input name="year" placeholder="2018" /></label>
+              <label>Brand / Set<input name="set" placeholder="Panini Prizm" /></label>
+              <label class="wide">Player<input name="player" placeholder="Luka Doncic" /></label>
+              <label>Card #<input name="number" placeholder="280" /></label>
+              <label>Parallel / Variation<input name="parallel" placeholder="Silver, RC, Auto /99" /></label>
+              <label>Grader<select name="grader">
+                <option value="">Raw</option><option>PSA</option><option>BGS</option><option>SGC</option><option>CGC</option>
+              </select></label>
+              <label>Grade<input name="grade" placeholder="10" inputmode="decimal" /></label>
+            </form>
+            <div class="query">
+              <span class="muted">Search query</span>
+              <input id="queryOut" />
+            </div>
+          </div>
+
+          <div class="panel">
+            <h2>Comps</h2>
+            <div id="sourceLinks" class="sources"></div>
+
+            <div id="scpBox" class="subpanel">
+              <h3>SportsCardsPro prices <span class="muted small">(in-app with token)</span></h3>
+              <div id="scpResults" class="muted">Add a SportsCardsPro API token in Settings to see prices here.</div>
+            </div>
+
+            <div class="subpanel">
+              <h3>Sold comps you found</h3>
+              <form id="compForm" class="comp-form">
+                <input name="price" placeholder="$ price" inputmode="decimal" required />
+                <input name="date" type="date" />
+                <select name="source">
+                  <option>eBay</option><option>130point</option><option>SportsCardsPro</option><option>Card Ladder</option><option>PSA APR</option><option>Other</option>
+                </select>
+                <input name="note" placeholder="note (e.g. Best Offer)" />
+                <button class="primary">Add</button>
+              </form>
+              <table class="comps"><thead><tr><th>Price</th><th>Date</th><th>Source</th><th>Note</th><th></th></tr></thead><tbody id="compRows"></tbody></table>
+              <div id="valuation" class="valuation"></div>
+            </div>
+
+            <div class="row">
+              <button id="saveBtn" class="primary">Save to collection</button>
+              <button id="resetBtn">New card</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- COLLECTION -->
+      <section id="tab-collection" class="tab">
+        <div class="panel">
+          <div class="row spread">
+            <h2>Collection</h2>
+            <div class="row"><span id="collTotal" class="muted"></span><button id="exportBtn">Export CSV</button></div>
+          </div>
+          <div id="collection" class="collection"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="tab-settings" class="tab">
+        <div class="panel narrow">
+          <h2>Settings</h2>
+          <label class="block">SportsCardsPro API token
+            <input id="scpToken" type="password" placeholder="40-character token (paid subscription)" />
+          </label>
+          <p class="muted small">Optional. With a token, prices from SportsCardsPro show in the app. The token is stored only in this browser. Find it on your SportsCardsPro subscription page under API/Download.</p>
+          <label class="block">Valuation method
+            <select id="valMethod">
+              <option value="median">Median of comps (recommended)</option>
+              <option value="trimmed">Trimmed mean (drop high/low)</option>
+              <option value="recent">Average of 3 most recent</option>
+            </select>
+          </label>
+          <div class="row"><button id="saveSettings" class="primary">Save settings</button><span id="settingsMsg" class="muted"></span></div>
+          <hr />
+          <p class="muted small">Camera access needs HTTPS (or localhost). Images and data stay on this device in browser storage.</p>
+        </div>
+      </section>
+    </main>
+    <div id="toast" class="toast"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
