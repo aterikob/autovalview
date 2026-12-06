@@ -13,101 +13,121 @@
       <nav class="tabs">
         <button data-tab="scan" class="active">Scan</button>
         <button data-tab="collection">Collection <span id="collCount" class="pill">0</span></button>
-        <button data-tab="settings">Settings</button>
+        <button data-tab="settings">Settings <span id="setupDot" class="dot hidden"></span></button>
       </nav>
     </header>
 
     <main>
       <!-- SCAN -->
       <section id="tab-scan" class="tab active">
-        <div class="grid">
+        <div class="scan-grid">
           <div class="panel camera-panel">
+            <div class="viewport" id="viewport">
+              <video id="video" playsinline muted autoplay></video>
+              <div class="frame" id="frame"><div class="hold" id="holdBar"></div></div>
+              <div class="status" id="scanStatus">Starting camera…</div>
+              <div class="live-value hidden" id="liveValue"><span id="liveName"></span><b id="livePrice"></b></div>
+              <div class="mini-shots">
+                <img id="shotFront" alt="Front" class="hidden" />
+                <img id="shotBack" alt="Back" class="hidden" />
+              </div>
+              <div class="placeholder hidden" id="camPlaceholder">
+                <p id="camMsg">Camera is off.</p>
+                <button id="startBtn" class="primary">Start camera</button>
+              </div>
+            </div>
             <div class="cam-controls">
               <select id="cameraSelect" aria-label="Camera"></select>
               <select id="resSelect" aria-label="Resolution">
                 <option value="1280x720">720p</option>
                 <option value="1920x1080" selected>1080p</option>
-                <option value="3840x2160">4K (if supported)</option>
+                <option value="3840x2160">4K</option>
               </select>
-              <button id="startBtn" class="primary">Start camera</button>
-            </div>
-            <div class="viewport" id="viewport">
-              <video id="video" playsinline muted autoplay></video>
-              <div class="frame" id="frame"><span>Line the card up inside the frame</span></div>
-              <div class="placeholder" id="camPlaceholder">
-                <p>Pick a camera and press <b>Start camera</b>.</p>
-                <p class="muted">Works with phone, laptop, and USB or accessory cameras. You can also upload a photo.</p>
-              </div>
             </div>
             <div class="cam-controls">
+              <label class="toggle"><input type="checkbox" id="autoToggle" checked /> Auto-scan</label>
               <label class="toggle"><input type="checkbox" id="orientToggle" /> Landscape card</label>
               <label class="toggle hidden" id="torchWrap"><input type="checkbox" id="torchToggle" /> Light</label>
               <label class="zoom hidden" id="zoomWrap">Zoom <input type="range" id="zoomRange" /></label>
-            </div>
-            <div class="cam-controls">
-              <button id="captureFront" class="primary" disabled>Capture front</button>
-              <button id="captureBack" disabled>Capture back</button>
-              <label class="button">Upload photo<input type="file" id="uploadInput" accept="image/*" hidden /></label>
+              <label class="button small">Upload photo<input type="file" id="uploadInput" accept="image/*" hidden /></label>
             </div>
           </div>
 
-          <div class="panel">
-            <h2>Captured</h2>
-            <div class="shots">
-              <figure><img id="shotFront" alt="" /><figcaption>Front</figcaption></figure>
-              <figure><img id="shotBack" alt="" /><figcaption>Back</figcaption></figure>
-            </div>
-            <div class="row">
-              <button id="ocrBtn" disabled>Read text (OCR)</button>
-              <span id="ocrStatus" class="muted"></span>
-            </div>
-            <div id="ocrChips" class="chips" title="Tap a word to add it to the Player field"></div>
-
-            <h2>Card details</h2>
-            <form id="cardForm" class="fields" autocomplete="off">
-              <label>Year<input name="year" placeholder="2018" /></label>
-              <label>Brand / Set<input name="set" placeholder="Panini Prizm" /></label>
-              <label class="wide">Player<input name="player" placeholder="Luka Doncic" /></label>
-              <label>Card #<input name="number" placeholder="280" /></label>
-              <label>Parallel / Variation<input name="parallel" placeholder="Silver, RC, Auto /99" /></label>
-              <label>Grader<select name="grader">
-                <option value="">Raw</option><option>PSA</option><option>BGS</option><option>SGC</option><option>CGC</option>
-              </select></label>
-              <label>Grade<input name="grade" placeholder="10" inputmode="decimal" /></label>
-            </form>
-            <div class="query">
-              <span class="muted">Search query</span>
-              <input id="queryOut" />
-            </div>
-          </div>
-
-          <div class="panel">
-            <h2>Comps</h2>
-            <div id="sourceLinks" class="sources"></div>
-
-            <div id="scpBox" class="subpanel">
-              <h3>SportsCardsPro prices <span class="muted small">(in-app with token)</span></h3>
-              <div id="scpResults" class="muted">Add a SportsCardsPro API token in Settings to see prices here.</div>
+          <div class="panel result-panel">
+            <div id="emptyState" class="empty">
+              <h2>Hold a card in the frame</h2>
+              <p class="muted">It captures on its own when the card is steady, then identifies it and looks up its value. Flip the card right after the front is captured to grab the back too.</p>
+              <p id="setupHint" class="setup hidden">For automatic identification and sold comps, add your Anthropic API key in <a href="#" data-goto="settings">Settings</a>. Without it, the app reads the card's text and gives you search links.</p>
             </div>
 
-            <div class="subpanel">
-              <h3>Sold comps you found</h3>
-              <form id="compForm" class="comp-form">
-                <input name="price" placeholder="$ price" inputmode="decimal" required />
-                <input name="date" type="date" />
-                <select name="source">
-                  <option>eBay</option><option>130point</option><option>SportsCardsPro</option><option>Card Ladder</option><option>PSA APR</option><option>Other</option>
-                </select>
-                <input name="note" placeholder="note (e.g. Best Offer)" />
-                <button class="primary">Add</button>
+            <div id="result" class="hidden">
+              <div class="value-hero">
+                <div>
+                  <div class="muted small" id="valueLabel">Estimated value</div>
+                  <div class="est" id="estValue">…</div>
+                  <div class="muted small" id="estDetail"></div>
+                </div>
+                <span class="badge" id="confBadge"></span>
+              </div>
+              <div class="progress" id="workStatus"></div>
+
+              <h3>Card details <span class="muted small">(edit anything that's wrong)</span></h3>
+              <form id="cardForm" class="fields" autocomplete="off">
+                <label>Year<input name="year" /></label>
+                <label>Brand / Set<input name="set" /></label>
+                <label class="wide">Player<input name="player" /></label>
+                <label>Card #<input name="number" /></label>
+                <label>Parallel / Variation<input name="parallel" /></label>
+                <label>Grader<select name="grader">
+                  <option value="">Raw</option><option>PSA</option><option>BGS</option><option>SGC</option><option>CGC</option>
+                </select></label>
+                <label>Grade<input name="grade" inputmode="decimal" /></label>
               </form>
-              <table class="comps"><thead><tr><th>Price</th><th>Date</th><th>Source</th><th>Note</th><th></th></tr></thead><tbody id="compRows"></tbody></table>
-              <div id="valuation" class="valuation"></div>
+              <div id="ocrChips" class="chips"></div>
+              <div class="row">
+                <button id="updateBtn" class="primary hidden">Update value</button>
+                <span class="muted small" id="queryOut"></span>
+              </div>
+
+              <details class="subpanel" id="compsBox" open>
+                <summary>Sold comps <span class="muted small" id="compCount"></span></summary>
+                <table class="comps"><thead><tr><th>Price</th><th>Date</th><th>Sale</th><th></th></tr></thead><tbody id="compRows"></tbody></table>
+                <form id="compForm" class="comp-form">
+                  <input name="price" placeholder="Add a sold price $" inputmode="decimal" required />
+                  <input name="note" placeholder="where / note" />
+                  <button>Add</button>
+                </form>
+              </details>
+              <div id="sourceLinks" class="source-links"></div>
+
+              <div class="actions">
+                <button id="saveBtn" class="primary">Add to collection</button>
+                <button id="listBtn">Create eBay listing</button>
+                <button id="nextBtn">Scan next card</button>
+              </div>
+
+              <div id="listingBox" class="subpanel hidden">
+                <h3>eBay listing draft</h3>
+                <label class="block">Title <span class="muted small" id="titleLen"></span><input id="lTitle" maxlength="80" /></label>
+                <div class="two">
+                  <label class="block">Price (USD)<input id="lPrice" inputmode="decimal" /></label>
+                  <label class="block">Condition<input id="lCond" readonly /></label>
+                </div>
+                <table class="specs"><tbody id="lSpecs"></tbody></table>
+                <label class="block">Description<textarea id="lDesc" rows="6"></textarea></label>
+                <div class="row">
+                  <button id="copyTitle">Copy title</button>
+                  <button id="copyDesc">Copy description</button>
+                  <button id="dlPhotos">Download photos</button>
+                  <a id="openEbay" class="button primary" target="_blank" rel="noopener noreferrer">Open eBay to list</a>
+                </div>
+                <p class="muted small">eBay doesn't allow pre-filled listings from a link, so paste the title and description and upload the photos. Posting straight to eBay needs an eBay developer app and sign-in, which can come next.</p>
+              </div>
             </div>
 
-            <div class="row">
-              <button id="saveBtn" class="primary">Save to collection</button>
-              <button id="resetBtn">New card</button>
+            <div id="recentBox" class="hidden">
+              <h3>Recent scans</h3>
+              <div id="recent" class="recent"></div>
             </div>
           </div>
         </div>
@@ -128,20 +148,32 @@
       <section id="tab-settings" class="tab">
         <div class="panel narrow">
           <h2>Settings</h2>
-          <label class="block">SportsCardsPro API token
-            <input id="scpToken" type="password" placeholder="40-character token (paid subscription)" />
+          <label class="block">Anthropic API key
+            <input id="apiKey" type="password" placeholder="sk-ant-…" autocomplete="off" />
           </label>
-          <p class="muted small">Optional. With a token, prices from SportsCardsPro show in the app. The token is stored only in this browser. Find it on your SportsCardsPro subscription page under API/Download.</p>
-          <label class="block">Valuation method
+          <p class="muted small">Powers automatic identification from the photo and sold-comp research with web search. Get a key at console.anthropic.com. It is stored only in this browser and sent only to Anthropic. Each scan costs a few cents of API usage.</p>
+          <label class="block">Model
+            <select id="model">
+              <option value="claude-opus-5-5">Claude Opus 5.5 (most accurate)</option>
+              <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (faster, cheaper)</option>
+              <option value="claude-haiku-5-5">Claude Haiku 5.5 (fastest, cheapest)</option>
+            </select>
+          </label>
+          <label class="block">SportsCardsPro API token (optional)
+            <input id="scpToken" type="password" placeholder="40-character token (paid subscription)" autocomplete="off" />
+          </label>
+          <p class="muted small">Adds SportsCardsPro's price-guide value by grade to every scan.</p>
+          <label class="toggle block-toggle"><input type="checkbox" id="captureBack" /> Wait for the back of the card after the front is captured</label>
+          <label class="block">Value from comps
             <select id="valMethod">
-              <option value="median">Median of comps (recommended)</option>
+              <option value="median">Median of matching sold comps (recommended)</option>
               <option value="trimmed">Trimmed mean (drop high/low)</option>
               <option value="recent">Average of 3 most recent</option>
             </select>
           </label>
           <div class="row"><button id="saveSettings" class="primary">Save settings</button><span id="settingsMsg" class="muted"></span></div>
           <hr />
-          <p class="muted small">Camera access needs HTTPS (or localhost). Images and data stay on this device in browser storage.</p>
+          <p class="muted small">Photos and your collection stay on this device.</p>
         </div>
       </section>
     </main>

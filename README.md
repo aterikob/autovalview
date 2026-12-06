@@ -15,21 +15,27 @@ Camera access needs **HTTPS** or **localhost**. To try it on your phone, deploy 
 
 ## What it does
 
-- **Any camera**: picks from every camera the browser sees (phone front/back, laptop webcam, USB/document/accessory cameras), 720p/1080p/4K, light (torch) and zoom where the device supports them, continuous autofocus. Or upload a photo.
-- **Capture**: grabs just the card inside the on-screen frame (portrait or landscape) at full sensor resolution, front and back.
-- **Identify**: on-device OCR (Tesseract.js, no cloud) pre-fills year, brand/set, card #, RC/auto/serial and grading company + grade from slab labels. Tap OCR words to build the player name. Everything is editable.
-- **Comps (top 5 sources)**:
+Hands-free: point a camera at a card and it does the rest.
 
-  | Source | Access | Notes |
-  |---|---|---|
-  | eBay sold listings | Deep link | Sold + completed filter, Sports Trading Card Singles category. eBay's sold-data API (Marketplace Insights) is restricted to approved partners. |
-  | 130point | Opens site + copies query | Free eBay sales incl. accepted Best Offer prices. No public API. |
-  | SportsCardsPro | **API in-app** (paid token) or deep link | Prices by grade: raw, 7, 8, 9, 9.5, PSA 10, BGS 10, SGC 10, CGC 10. |
-  | Card Ladder | Opens site + copies query | Multi-marketplace sales history. No public API. |
-  | PSA Auction Prices Realized | Opens site + copies query | PSA-graded sales by grade. No public search API. |
+1. **Auto-capture**: watches the on-screen frame and captures when a card is held steady. Flip it right after and it grabs the back too (optional, in Settings).
+2. **Identify**: with an Anthropic API key (Settings), Claude reads the photo(s) and fills in year, set, player, number, parallel, grader and grade. Without a key, on-device OCR fills in what it can.
+3. **Value**: Claude searches the web for recent *sold* comps (eBay, 130point, PSA APR, Card Ladder, Goldin, Fanatics Collect...) and the app shows the median of matching sales with a range and confidence. A SportsCardsPro token adds its price guide value by grade.
+4. **Correct**: edit any field and tap **Update value** to re-run the lookup.
+5. **Act**: **Add to collection** (on-device, CSV export) or **Create eBay listing** (title, item specifics, description, price, photo download, then open eBay to paste).
 
-- **Value**: log sold prices you find (or one-tap add the SportsCardsPro guide price) to get an estimate by median, trimmed mean, or the 3 most recent, with the low–high range.
-- **Collection**: saved on-device (IndexedDB) with thumbnails, total value, CSV export.
+Show the next card any time: the previous result moves to "Recent scans" so nothing is lost.
+
+Any camera works: phone front/back, laptop webcam, USB or document cameras, with torch and zoom where supported.
+
+**Keys** (Settings, stored only in this browser): Anthropic API key from console.anthropic.com (a few cents per scan; model selectable), optional SportsCardsPro token.
+
+| Comp source | Access |
+|---|---|
+| eBay sold listings | AI web search + deep link (eBay's sold-data API is partner-only) |
+| 130point | AI web search + opens site, copies query |
+| SportsCardsPro | **API** with paid token |
+| Card Ladder | AI web search + opens site, copies query |
+| PSA Auction Prices Realized | AI web search + opens site, copies query |
 
 ## Layout
 
@@ -37,10 +43,13 @@ Camera access needs **HTTPS** or **localhost**. To try it on your phone, deploy 
 - `src/ocr.ts`: Tesseract worker (self-hosted assets in `public/tesseract`, copied by `scripts/copy-tesseract.mjs`) + field heuristics
 - `src/comps.ts`: sources, query builder, SportsCardsPro API, valuation
 - `src/store.ts`: IndexedDB collection + settings
-- `src/main.ts`: UI wiring
+- `src/detector.ts`: steady-card detection for auto-capture
+- `src/ai.ts`: Claude identification (vision, structured output) and comp research (web search)
+- `src/listing.ts`: eBay listing draft
+- `src/main.ts`: scan state machine and UI
 
 ## Next ideas
 
-- AI photo recognition (e.g. a vision model) to identify player/set/parallel from the image, which needs an API key and a small backend.
+- Post listings straight to eBay (needs an eBay developer app, OAuth and a small backend).
 - Auto card edge detection and perspective correction.
 - PWA install + offline.

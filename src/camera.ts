@@ -66,11 +66,12 @@ export function setZoom(track: MediaStreamTrack, zoom: number) {
  * Grab the region of the video under the on-screen card frame, at full sensor resolution.
  * The video is shown with object-fit: cover, so map the frame's on-screen rect back to source pixels.
  */
-export function captureFrame(video: HTMLVideoElement, frameEl: HTMLElement): string {
+/** Region of the video (in source pixels) that sits under the on-screen card frame (video uses object-fit: cover). */
+export function frameRect(video: HTMLVideoElement, frameEl: HTMLElement) {
   const vw = video.videoWidth, vh = video.videoHeight;
   const vr = video.getBoundingClientRect();
   const fr = frameEl.getBoundingClientRect();
-  const scale = Math.max(vr.width / vw, vr.height / vh); // cover scale
+  const scale = Math.max(vr.width / vw, vr.height / vh);
   const offX = (vr.width - vw * scale) / 2;
   const offY = (vr.height - vh * scale) / 2;
   let sx = (fr.left - vr.left - offX) / scale;
@@ -78,6 +79,12 @@ export function captureFrame(video: HTMLVideoElement, frameEl: HTMLElement): str
   let sw = fr.width / scale, sh = fr.height / scale;
   sx = Math.max(0, sx); sy = Math.max(0, sy);
   sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
+  return { sx, sy, sw, sh };
+}
+
+/** Grab the card frame region at full sensor resolution. */
+export function captureFrame(video: HTMLVideoElement, frameEl: HTMLElement): string {
+  const { sx, sy, sw, sh } = frameRect(video, frameEl);
   const c = document.createElement('canvas');
   c.width = Math.round(sw); c.height = Math.round(sh);
   c.getContext('2d')!.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);

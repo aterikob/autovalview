@@ -31,7 +31,14 @@ export const deleteCard = (id: string) => tx('readwrite', (s) => s.delete(id));
 export const allCards = async () =>
   ((await tx('readonly', (s) => s.getAll())) as SavedCard[]).sort((a, b) => b.created.localeCompare(a.created));
 
+const ls = (k: string, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 export const settings = {
+  get apiKey() { return ls('anthropicKey'); },
+  set apiKey(v: string) { localStorage.setItem('anthropicKey', v); },
+  get model() { return ls('model', 'claude-opus-5-5'); },
+  set model(v: string) { localStorage.setItem('model', v); },
+  get captureBack() { return ls('captureBack', '1') === '1'; },
+  set captureBack(v: boolean) { localStorage.setItem('captureBack', v ? '1' : '0'); },
   get token() { return localStorage.getItem('scpToken') ?? ''; },
   set token(v: string) { localStorage.setItem('scpToken', v); },
   get method() { return (localStorage.getItem('valMethod') ?? 'median') as 'median' | 'trimmed' | 'recent'; },

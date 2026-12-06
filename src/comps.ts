@@ -89,7 +89,7 @@ export function scpColumnFor(grader: string, grade: string): string {
 }
 
 // ---------- Valuation ----------
-export interface Comp { price: number; date: string; source: string; note: string }
+export interface Comp { price: number; date: string; source: string; note: string; url?: string; match?: boolean }
 export type Method = 'median' | 'trimmed' | 'recent';
 
 export interface Valuation { estimate: number; low: number; high: number; n: number; method: Method }

@@ -1,41 +1,60 @@
 import './style.css';
-import { listCameras, primePermission, startCamera, stopCamera, getCaps, setTorch, setZoom, captureFrame, fileToDataUrl, shrink } from './camera';
+import { listCameras, startCamera, stopCamera, getCaps, setTorch, setZoom, captureFrame, fileToDataUrl, shrink } from './camera';
+import { Detector, diff } from './detector';
 import { readText, guessFields, chipsFrom } from './ocr';
+import { identifyCard, researchComps, explainError, type CardId } from './ai';
 import { SOURCES, buildQuery, scpSearch, scpColumnFor, value, money, type Card, type Comp } from './comps';
+import { buildListing, EBAY_SELL_URL } from './listing';
 import { putCard, deleteCard, allCards, settings, type SavedCard } from './store';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const show = (id: string, on: boolean) => $(id).classList.toggle('hidden', !on);
 
+let toastTimer = 0;
 function toast(msg: string) {
   const t = $('toast');
   t.textContent = msg;
   t.classList.add('show');
-  clearTimeout((t as unknown as { _h: number })._h);
-  (t as unknown as { _h: number })._h = window.setTimeout(() => t.classList.remove('show'), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => t.classList.remove('show'), 3000);
 }
 
-// ---------------- state ----------------
-let editingId: string | null = null;
-let front: string | undefined;
-let back: string | undefined;
-let comps: Comp[] = [];
-let track: MediaStreamTrack | null = null;
-let queryEdited = false;
+// ======================= scan record =======================
+interface Scan {
+  id: string;
+  front?: string; back?: string;
+  frontSig?: Float32Array; backSig?: Float32Array;
+  card: Card; sport: string; cert: string;
+  comps: Comp[];
+  aiEstimate?: number; aiConfidence?: string; aiSummary?: string;
+  scpPrice?: number; scpLabel?: string;
+  edited: boolean; saved: boolean;
+}
+const blankCard = (): Card => ({ year: '', set: '', player: '', number: '', parallel: '', grader: '', grade: '' });
+let scan: Scan | null = null;
+const recent: Scan[] = [];
+let gen = 0; // increments per analysis so stale async results are dropped
 
-// ---------------- tabs ----------------
-document.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((b) =>
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
-    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${b.dataset.tab}`));
-    if (b.dataset.tab === 'collection') renderCollection();
-  }),
-);
+// ======================= tabs =======================
+function goTab(name: string) {
+  document.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${name}`));
+  if (name === 'collection') renderCollection();
+}
+document.querySelectorAll<HTMLButtonElement>('.tabs button').forEach((b) => b.addEventListener('click', () => goTab(b.dataset.tab!)));
+document.addEventListener('click', (e) => {
+  const a = (e.target as HTMLElement).closest<HTMLElement>('[data-goto]');
+  if (a) { e.preventDefault(); goTab(a.dataset.goto!); }
+});
 
-// ---------------- camera ----------------
+// ======================= camera =======================
 const video = $<HTMLVideoElement>('video');
+const frameEl = $('frame');
 const cameraSelect = $<HTMLSelectElement>('cameraSelect');
 const resSelect = $<HTMLSelectElement>('resSelect');
+let track: MediaStreamTrack | null = null;
 
 async function refreshCameraList() {
   const cams = await listCameras();
@@ -47,281 +66,430 @@ async function refreshCameraList() {
 }
 
 async function start() {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    toast('This browser cannot open a camera here. Use HTTPS, or upload a photo.');
-    return;
-  }
+  if (!navigator.mediaDevices?.getUserMedia) return camOff('This browser cannot open a camera here. You can still upload a photo.');
   try {
-    // Labels are empty until permission is granted, so prime once.
-    if (!cameraSelect.value || cameraSelect.options[0]?.text.startsWith('Camera ')) {
-      await primePermission();
-      await refreshCameraList();
-    }
     const [w, h] = resSelect.value.split('x').map(Number);
+    const hadLabels = [...cameraSelect.options].some((o) => o.value);
     track = await startCamera(video, cameraSelect.value || undefined, w, h);
+    if (!hadLabels) {
+      await refreshCameraList(); // labels appear only after permission
+      const id = track.getSettings().deviceId;
+      if (id) cameraSelect.value = id;
+    }
     localStorage.setItem('cameraId', cameraSelect.value);
-    $('camPlaceholder').classList.add('hidden');
-    $('startBtn').textContent = 'Stop camera';
-    $<HTMLButtonElement>('captureFront').disabled = false;
-    $<HTMLButtonElement>('captureBack').disabled = false;
+    show('camPlaceholder', false);
     setupCaps();
-    const s = track.getSettings();
-    if (s.width) toast(`Camera on: ${s.width}×${s.height}`);
+    resetDetector();
   } catch (e) {
     const err = e as DOMException;
-    toast(err.name === 'NotAllowedError' ? 'Camera permission was denied.' : `Camera error: ${err.message}`);
+    camOff(err.name === 'NotAllowedError' ? 'Camera permission was blocked. Allow it in your browser, then tap Start.' : `Camera error: ${err.message}`);
   }
 }
-
-function stop() {
+function camOff(msg: string) {
   stopCamera();
   track = null;
-  video.srcObject = null;
-  $('camPlaceholder').classList.remove('hidden');
-  $('startBtn').textContent = 'Start camera';
-  $<HTMLButtonElement>('captureFront').disabled = true;
-  $<HTMLButtonElement>('captureBack').disabled = true;
-  $('torchWrap').classList.add('hidden');
-  $('zoomWrap').classList.add('hidden');
+  $('camMsg').textContent = msg;
+  show('camPlaceholder', true);
+  setStatus('Camera off');
 }
-
 function setupCaps() {
   if (!track) return;
   const caps = getCaps(track);
-  $('torchWrap').classList.toggle('hidden', !caps.torch);
-  $<HTMLInputElement>('torchToggle').checked = false;
-  const zw = $('zoomWrap');
+  show('torchWrap', !!caps.torch);
   if (caps.zoom && caps.zoom.max > caps.zoom.min) {
     const r = $<HTMLInputElement>('zoomRange');
     r.min = String(caps.zoom.min); r.max = String(caps.zoom.max); r.step = String(caps.zoom.step || 0.1);
     r.value = String((track.getSettings() as { zoom?: number }).zoom ?? caps.zoom.min);
-    zw.classList.remove('hidden');
-  } else zw.classList.add('hidden');
+    show('zoomWrap', true);
+  } else show('zoomWrap', false);
 }
-
-$('startBtn').addEventListener('click', () => (track ? stop() : start()));
-cameraSelect.addEventListener('change', () => track && start());
-resSelect.addEventListener('change', () => track && start());
+$('startBtn').addEventListener('click', start);
+cameraSelect.addEventListener('change', start);
+resSelect.addEventListener('change', start);
 $<HTMLInputElement>('torchToggle').addEventListener('change', (e) => track && setTorch(track, (e.target as HTMLInputElement).checked).catch(() => toast('Light not supported')));
 $<HTMLInputElement>('zoomRange').addEventListener('input', (e) => track && setZoom(track, Number((e.target as HTMLInputElement).value)).catch(() => {}));
-$<HTMLInputElement>('orientToggle').addEventListener('change', (e) => $('frame').classList.toggle('landscape', (e.target as HTMLInputElement).checked));
+$<HTMLInputElement>('orientToggle').addEventListener('change', (e) => frameEl.classList.toggle('landscape', (e.target as HTMLInputElement).checked));
 navigator.mediaDevices?.addEventListener?.('devicechange', refreshCameraList);
 
-function setShot(which: 'front' | 'back', data: string | undefined) {
-  if (which === 'front') front = data; else back = data;
-  const img = $<HTMLImageElement>(which === 'front' ? 'shotFront' : 'shotBack');
-  if (data) img.src = data; else img.removeAttribute('src');
-  img.parentElement!.classList.toggle('empty', !data);
-  $<HTMLButtonElement>('ocrBtn').disabled = !front && !back;
+// ======================= auto-scan loop =======================
+// States: search -> hold (steady countdown) -> flip (waiting for back) -> busy (identify + value) -> done (result shown, watching for next card)
+type ScanState = 'search' | 'hold' | 'flip' | 'busy' | 'done';
+let state: ScanState = 'search';
+const detector = new Detector(video, frameEl);
+const STILL = 4.5;     // motion below this = steady
+const MOVING = 9;      // motion above this = card is moving / being flipped
+const DETAIL_MIN = 6;  // enough print/edges to be a card, not a blank surface
+const NEW_SCENE = 13;  // difference from a previous capture to count as a new view
+const HOLD_MS = 700;   // steady this long before capturing
+let stillMs = 0, flipStart = 0, flipMoved = false, lastTick = performance.now();
+let ignored: Float32Array[] = []; // views that turned out not to be cards
+
+function resetDetector() { stillMs = 0; if (state !== 'busy' && state !== 'done') state = 'search'; }
+function setStatus(text: string, kind = '') {
+  const s = $('scanStatus');
+  s.textContent = text;
+  s.className = `status ${kind}`;
 }
+function holdBar(frac: number) { $('holdBar').style.transform = `scaleX(${Math.max(0, Math.min(1, frac))})`; }
+
+function seenBefore(g: Float32Array) {
+  const refs = [...ignored];
+  if (scan?.frontSig) refs.push(scan.frontSig);
+  if (scan?.backSig) refs.push(scan.backSig);
+  return refs.some((r) => diff(g, r) < NEW_SCENE);
+}
+
+function tick() {
+  const now = performance.now();
+  const dt = now - lastTick;
+  lastTick = now;
+  const auto = $<HTMLInputElement>('autoToggle').checked;
+  const s = track && auto ? detector.sample() : null;
+  if (!s) { holdBar(0); if (track && !auto && state !== 'busy') setStatus('Auto-scan paused'); return; }
+
+  if (state === 'search' || state === 'hold' || state === 'done') {
+    const candidate = s.motion < STILL && s.detail > DETAIL_MIN && !seenBefore(s.gray);
+    const blocked = state === 'done' && scan?.edited && !scan.saved;
+    if (candidate && !blocked) {
+      stillMs += dt;
+      if (state !== 'done' || stillMs > 150) { state = 'hold'; setStatus('Hold steady…', 'active'); }
+      holdBar(stillMs / HOLD_MS);
+      if (stillMs >= HOLD_MS) captureFront(s.gray);
+    } else {
+      stillMs = 0; holdBar(0);
+      if (state === 'hold') state = scan && scan.front ? 'done' : 'search';
+      if (state === 'search') setStatus(s.detail > DETAIL_MIN && s.motion >= STILL ? 'Hold the card still…' : 'Looking for a card…');
+      if (state === 'done') setStatus(blocked ? 'Edits pending: tap Scan next card for a new one' : 'Show the next card any time', 'done');
+    }
+  } else if (state === 'flip') {
+    const elapsed = now - flipStart;
+    if (s.motion > MOVING) flipMoved = true;
+    const isNew = scan?.frontSig ? diff(s.gray, scan.frontSig) > NEW_SCENE : true;
+    if (flipMoved && s.motion < STILL && s.detail > DETAIL_MIN && isNew) stillMs += dt; else stillMs = 0;
+    holdBar(stillMs / HOLD_MS);
+    const left = Math.ceil(((flipMoved ? 7000 : 2500) - elapsed) / 1000);
+    setStatus(flipMoved ? 'Hold the back steady…' : `Front captured. Flip for the back (${left}s)`, 'active');
+    if (stillMs >= HOLD_MS) {
+      scan!.back = captureFrame(video, frameEl);
+      scan!.backSig = s.gray;
+      showShots();
+      flash();
+      analyze();
+    } else if ((!flipMoved && elapsed > 2500) || elapsed > 7000) analyze();
+  }
+}
+setInterval(tick, 120);
 
 function flash() {
   const v = $('viewport');
   v.classList.add('flash');
-  setTimeout(() => v.classList.remove('flash'), 150);
+  setTimeout(() => v.classList.remove('flash'), 160);
 }
 
-$('captureFront').addEventListener('click', () => { setShot('front', captureFrame(video, $('frame'))); flash(); runOcr(); });
-$('captureBack').addEventListener('click', () => { setShot('back', captureFrame(video, $('frame'))); flash(); runOcr(); });
-$<HTMLInputElement>('uploadInput').addEventListener('change', async (e) => {
-  const f = (e.target as HTMLInputElement).files?.[0];
-  if (!f) return;
-  const data = await fileToDataUrl(f);
-  setShot(front ? 'back' : 'front', data);
-  (e.target as HTMLInputElement).value = '';
-  runOcr();
+function captureFront(sig: Float32Array) {
+  archiveCurrent();
+  scan = {
+    id: crypto.randomUUID(), front: captureFrame(video, frameEl), frontSig: sig,
+    card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false,
+  };
+  stillMs = 0;
+  holdBar(0);
+  flash();
+  showShots();
+  if (settings.captureBack) { state = 'flip'; flipStart = performance.now(); flipMoved = false; }
+  else analyze();
+}
+
+/** Keep the previous unsaved result in "Recent scans" so an auto-scan never loses work. */
+function archiveCurrent() {
+  if (!scan || !scan.front) return;
+  const i = recent.findIndex((r) => r.id === scan!.id);
+  if (i >= 0) recent.splice(i, 1);
+  recent.unshift(scan);
+  recent.length = Math.min(recent.length, 8);
+  renderRecent();
+}
+
+// ======================= analysis =======================
+async function analyze() {
+  if (!scan) return;
+  state = 'busy';
+  holdBar(0);
+  const my = ++gen;
+  const s = scan;
+  showResult();
+  setStatus('Identifying card…', 'busy');
+  work('Identifying card…');
+  $('estValue').textContent = '…';
+  $('estDetail').textContent = '';
+  $('confBadge').textContent = '';
+  const images = [s.front, s.back].filter(Boolean) as string[];
+  try {
+    if (settings.apiKey) {
+      const small = await Promise.all(images.map((i) => shrink(i, 1100, 0.85)));
+      const id: CardId = await identifyCard(settings.apiKey, settings.model, small);
+      if (my !== gen) return;
+      if (!id.is_card) {
+        ignored.push(s.frontSig!); if (ignored.length > 6) ignored.shift();
+        scan = recent.shift() ?? null; renderRecent();
+        toast("That didn't look like a card. Try again with the card filling the frame.");
+        if (scan) { showResult(); renderAll(); state = 'done'; } else { showEmpty(); state = 'search'; }
+        return;
+      }
+      s.card = { year: id.year, set: id.set, player: id.player, number: id.number, parallel: id.parallel, grader: id.grader, grade: id.grade };
+      s.sport = id.sport; s.cert = id.cert_number;
+      if (id.notes) work(id.notes);
+    } else {
+      const text = await readText(images, (p, st) => work(st === 'recognizing text' ? `Reading text… ${Math.round(p * 100)}%` : `${st}…`));
+      if (my !== gen) return;
+      s.card = { ...blankCard(), ...guessFields(text) };
+      $('ocrChips').innerHTML = chipsFrom(text).map((w) => `<button type="button" class="chip">${esc(w)}</button>`).join('');
+    }
+  } catch (e) {
+    if (my !== gen) return;
+    work(`Couldn't identify automatically: ${explainError(e)}. Fill in the details and tap Update value.`, true);
+  }
+  fillForm(s.card);
+  state = 'done';
+  setStatus('Valuing…', 'busy');
+  await runValuation(my);
+  if (my === gen) setStatus('Show the next card any time', 'done');
+}
+
+async function runValuation(my: number) {
+  const s = scan!;
+  const q = buildQuery(s.card);
+  $('queryOut').textContent = q ? `Search: ${q}` : '';
+  renderSources(q);
+  show('updateBtn', false);
+  s.comps = s.comps.filter((c) => c.source === 'You'); // keep manual comps, refresh found ones
+  s.aiEstimate = s.scpPrice = undefined;
+  renderComps(); renderValue();
+  if (!q) { work('Add the player and set to look up a value.', true); return; }
+  const jobs: Promise<void>[] = [];
+  const msgs: string[] = [];
+  if (settings.token) {
+    msgs.push('SportsCardsPro');
+    jobs.push(scpSearch(settings.token, buildQuery({ ...s.card, grader: '', grade: '' })).then((ps) => {
+      if (my !== gen || !ps.length) return;
+      const col = scpColumnFor(s.card.grader, s.card.grade);
+      const p = ps[0].prices.find((x) => x.label === col);
+      if (p?.cents) { s.scpPrice = p.cents / 100; s.scpLabel = `${ps[0].name} (${col})`; }
+      renderValue(); renderComps();
+    }).catch((e) => { if (my === gen) work(`SportsCardsPro: ${(e as Error).message}`, true); }));
+  }
+  if (settings.apiKey) {
+    msgs.push('sold comps on the web');
+    jobs.push(researchComps(settings.apiKey, settings.model, q, s.card).then((r) => {
+      if (my !== gen) return;
+      s.comps = [...s.comps, ...r.comps.filter((c) => c.price > 0).map((c) => ({
+        price: c.price, date: c.date, source: c.source, note: c.title, url: c.url, match: c.grade_match,
+      }))];
+      s.aiEstimate = r.estimate > 0 ? r.estimate : undefined;
+      s.aiConfidence = r.confidence; s.aiSummary = r.summary;
+      renderValue(); renderComps();
+    }).catch((e) => { if (my === gen) work(`Comp search: ${explainError(e)}`, true); }));
+  }
+  if (!jobs.length) {
+    work('Add an Anthropic API key or SportsCardsPro token in Settings for automatic values. Meanwhile, use the links below.', true);
+    renderValue();
+    return;
+  }
+  work(`Checking ${msgs.join(' and ')}…`);
+  await Promise.all(jobs);
+  if (my === gen && !$('workStatus').classList.contains('warn')) work(s.aiSummary ?? '');
+  renderValue();
+}
+
+function work(text: string, warn = false) {
+  const w = $('workStatus');
+  w.textContent = text;
+  w.classList.toggle('warn', warn);
+  w.classList.toggle('spin', !warn && /…$/.test(text));
+}
+
+/** Final number: matching sold comps first, then the AI estimate, then the price guide. */
+function computeValue(s: Scan) {
+  const matching = s.comps.filter((c) => c.match !== false);
+  const v = value(matching, settings.method);
+  if (v && v.n >= 2) return { est: v.estimate, detail: `From ${v.n} matching sold comps (${v.method}). Range ${money(v.low)} to ${money(v.high)}.`, conf: v.n >= 5 ? 'high' : 'medium' };
+  if (s.aiEstimate) return { est: s.aiEstimate, detail: `Estimate from limited sales data${s.scpPrice ? `. SportsCardsPro guide: ${money(s.scpPrice)}` : ''}.`, conf: s.aiConfidence ?? 'low' };
+  if (s.scpPrice) return { est: s.scpPrice, detail: `SportsCardsPro guide: ${s.scpLabel}.`, conf: 'medium' };
+  if (v) return { est: v.estimate, detail: 'From 1 sold comp.', conf: 'low' };
+  return null;
+}
+
+function renderValue() {
+  if (!scan) return;
+  const v = computeValue(scan);
+  $('estValue').textContent = v ? money(v.est) : state === 'busy' || $('workStatus').classList.contains('spin') ? '…' : 'No value yet';
+  $('estDetail').textContent = v ? v.detail + (scan.scpPrice && !v.detail.includes('SportsCardsPro') ? ` SportsCardsPro guide: ${money(scan.scpPrice)}.` : '') : '';
+  const b = $('confBadge');
+  b.textContent = v ? `${v.conf} confidence` : '';
+  b.className = `badge ${v ? v.conf : ''}`;
+  // glanceable value on the camera view (handy on phones where the details are below)
+  $('liveName').textContent = [scan.card.player, scan.card.grader && `${scan.card.grader} ${scan.card.grade}`].filter(Boolean).join(' · ') || 'Card';
+  $('livePrice').textContent = $('estValue').textContent ?? '';
+  show('liveValue', true);
+}
+
+function renderComps() {
+  if (!scan) return;
+  const rows = scan.comps.map((c, i) => `<tr class="${c.match === false ? 'nomatch' : ''}">
+    <td class="num">${money(c.price)}</td><td class="nowrap">${esc(c.date)}</td>
+    <td>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source)}</a>` : esc(c.source)}
+      <div class="muted small clip">${esc(c.note)}${c.match === false ? ' · not an exact match' : ''}</div></td>
+    <td><button type="button" class="link" data-del="${i}" aria-label="Remove">✕</button></td></tr>`);
+  if (scan.scpPrice) rows.push(`<tr><td class="num">${money(scan.scpPrice)}</td><td class="nowrap">guide</td><td>SportsCardsPro<div class="muted small">${esc(scan.scpLabel)}</div></td><td></td></tr>`);
+  $('compRows').innerHTML = rows.join('') || '<tr><td colspan="4" class="muted small">No sold comps yet.</td></tr>';
+  $('compCount').textContent = scan.comps.length ? `(${scan.comps.filter((c) => c.match !== false).length} matching of ${scan.comps.length})` : '';
+}
+$('compRows').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-del]');
+  if (!b || !scan) return;
+  scan.comps.splice(Number(b.dataset.del), 1);
+  renderComps(); renderValue();
+});
+$<HTMLFormElement>('compForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!scan) return;
+  const f = e.target as HTMLFormElement;
+  const fd = new FormData(f);
+  const price = parseFloat(String(fd.get('price')).replace(/[$,\s]/g, ''));
+  if (!(price > 0)) return toast('Enter a price.');
+  scan.comps.push({ price, date: today(), source: 'You', note: String(fd.get('note') || ''), match: true });
+  f.reset();
+  renderComps(); renderValue();
 });
 
-// ---------------- OCR ----------------
+function renderSources(q: string) {
+  $('sourceLinks').innerHTML = q ? `<span class="muted small">Check:</span> ` + SOURCES.map((s) =>
+    `<a class="src" data-id="${s.id}" href="${esc(s.url(q))}" target="_blank" rel="noopener noreferrer" title="${esc(s.what)}">${s.name}</a>`).join('') : '';
+}
+$('sourceLinks').addEventListener('click', async (e) => {
+  const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a.src');
+  if (!a || !scan) return;
+  const s = SOURCES.find((x) => x.id === a.dataset.id)!;
+  if (s.access !== 'link') {
+    try { await navigator.clipboard.writeText(buildQuery(scan.card)); toast('Search copied. Paste it into the search box there.'); } catch { /* blocked */ }
+  }
+});
+
+// ======================= details form =======================
 const form = $<HTMLFormElement>('cardForm');
-function getCard(): Card {
+function readForm(): Card {
   const fd = new FormData(form);
   const g = (k: string) => String(fd.get(k) ?? '').trim();
   return { year: g('year'), set: g('set'), player: g('player'), number: g('number'), parallel: g('parallel'), grader: g('grader'), grade: g('grade') };
 }
-function setCard(c: Partial<Card>, onlyEmpty = false) {
-  for (const [k, v] of Object.entries(c)) {
-    const el = form.elements.namedItem(k) as HTMLInputElement | HTMLSelectElement | null;
-    if (el && v && (!onlyEmpty || !el.value)) el.value = v;
-  }
-  onCardChange();
+function fillForm(c: Card) {
+  for (const [k, v] of Object.entries(c)) (form.elements.namedItem(k) as HTMLInputElement).value = v;
 }
-
-let ocrBusy = false;
-let ocrAgain = false;
-async function runOcr() {
-  if (ocrBusy) { ocrAgain = true; return; } // a new photo arrived mid-read; read again after
-  const imgs = [front, back].filter(Boolean) as string[];
-  if (!imgs.length) return;
-  ocrBusy = true;
-  const status = $('ocrStatus');
-  status.textContent = 'Reading text…';
-  try {
-    const text = await readText(imgs, (p, s) => {
-      status.textContent = s === 'recognizing text' ? `Reading text… ${Math.round(p * 100)}%` : `${s}…`;
-    });
-    const guess = guessFields(text);
-    setCard(guess, true);
-    const chips = chipsFrom(text);
-    $('ocrChips').innerHTML = chips.map((w) => `<button type="button" class="chip">${esc(w)}</button>`).join('');
-    const filled = Object.keys(guess).length;
-    status.textContent = chips.length ? `Found ${filled} field${filled === 1 ? '' : 's'}. Tap words below to add them to Player.` : 'No readable text. Fill in the details by hand.';
-  } catch (e) {
-    status.textContent = `OCR failed: ${(e as Error).message}`;
-  } finally {
-    ocrBusy = false;
-    if (ocrAgain) { ocrAgain = false; runOcr(); }
-  }
+function onEdit() {
+  if (!scan) return;
+  scan.card = readForm();
+  scan.edited = true;
+  show('updateBtn', true);
+  $('queryOut').textContent = `Search: ${buildQuery(scan.card)}`;
+  if ($('listingBox').classList.contains('hidden') === false) renderListing();
 }
-$('ocrBtn').addEventListener('click', runOcr);
+form.addEventListener('input', onEdit);
+form.addEventListener('change', onEdit);
 $('ocrChips').addEventListener('click', (e) => {
   const b = (e.target as HTMLElement).closest('.chip');
   if (!b) return;
   const input = form.elements.namedItem('player') as HTMLInputElement;
   input.value = `${input.value} ${b.textContent}`.trim();
   b.classList.add('used');
-  onCardChange();
+  onEdit();
+});
+$('updateBtn').addEventListener('click', async () => {
+  if (!scan) return;
+  scan.card = readForm();
+  const my = ++gen;
+  await runValuation(my);
 });
 
-// ---------------- query + comps ----------------
-const queryOut = $<HTMLInputElement>('queryOut');
-function currentQuery() { return queryOut.value.trim(); }
-
-function onCardChange() {
-  if (!queryEdited) queryOut.value = buildQuery(getCard());
-  renderSources();
-  scheduleScp();
+// ======================= result panel =======================
+function showShots() {
+  const f = $<HTMLImageElement>('shotFront'), b = $<HTMLImageElement>('shotBack');
+  if (scan?.front) { f.src = scan.front; f.classList.remove('hidden'); } else f.classList.add('hidden');
+  if (scan?.back) { b.src = scan.back; b.classList.remove('hidden'); } else b.classList.add('hidden');
 }
-form.addEventListener('input', () => { queryEdited = false; onCardChange(); });
-form.addEventListener('change', () => { queryEdited = false; onCardChange(); });
-queryOut.addEventListener('input', () => { queryEdited = true; renderSources(); scheduleScp(); });
-
-function renderSources() {
-  const q = currentQuery();
-  $('sourceLinks').innerHTML = SOURCES.map((s) => `
-    <a class="source ${q ? '' : 'disabled'}" data-id="${s.id}" href="${q ? esc(s.url(q)) : '#'}" target="_blank" rel="noopener noreferrer">
-      <div class="src-head"><b>${s.name}</b><span class="badge ${s.access}">${s.access === 'api' ? 'API' : s.access === 'link' ? 'Opens search' : 'Opens + copies query'}</span></div>
-      <div class="muted small">${s.what}</div>
-    </a>`).join('');
-}
-$('sourceLinks').addEventListener('click', async (e) => {
-  const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a.source');
-  if (!a) return;
-  const q = currentQuery();
-  if (!q) { e.preventDefault(); toast('Fill in the card details first.'); return; }
-  const s = SOURCES.find((x) => x.id === a.dataset.id)!;
-  if (s.access !== 'link') {
-    try { await navigator.clipboard.writeText(q); toast('Search copied. Paste it into the search box on the site.'); } catch { /* clipboard blocked */ }
-  }
-});
-
-// SportsCardsPro (debounced)
-let scpTimer = 0;
-function scheduleScp() {
-  clearTimeout(scpTimer);
-  scpTimer = window.setTimeout(runScp, 700);
-}
-async function runScp() {
-  const box = $('scpResults');
-  const token = settings.token;
-  const q = currentQuery();
-  if (!token) { box.innerHTML = 'Add a SportsCardsPro API token in Settings to see prices here.'; return; }
-  if (!q) { box.textContent = 'Fill in the card details to search.'; return; }
-  // The grade belongs in the column choice, not the product search.
-  const c = getCard();
-  const productQ = queryEdited ? q : buildQuery({ ...c, grader: '', grade: '' });
-  box.textContent = 'Searching…';
-  try {
-    const products = await scpSearch(token, productQ);
-    if (!products.length) { box.textContent = 'No matching products. Try fewer words.'; return; }
-    const col = scpColumnFor(c.grader, c.grade);
-    box.innerHTML = products.map((p) => {
-      const main = p.prices.find((x) => x.label === col);
-      const cells = p.prices.filter((x) => x.cents).map((x) => `<span class="${x.label === col ? 'hl' : ''}">${x.label}: ${money(x.cents! / 100)}</span>`).join('');
-      return `<div class="scp-item">
-        <div class="row spread"><div><b>${esc(p.name)}</b><div class="muted small">${esc(p.set)}</div></div>
-        ${main?.cents ? `<button type="button" class="small" data-add="${main.cents}" data-name="${esc(p.name)}">Use ${money(main.cents / 100)} (${col})</button>` : ''}</div>
-        <div class="scp-prices">${cells || '<span class="muted">No prices</span>'}</div></div>`;
-    }).join('');
-  } catch (e) {
-    box.textContent = `SportsCardsPro: ${(e as Error).message}`;
-  }
-}
-$('scpResults').addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-add]');
-  if (!b) return;
-  comps.push({ price: Number(b.dataset.add) / 100, date: new Date().toISOString().slice(0, 10), source: 'SportsCardsPro', note: `guide: ${b.dataset.name}` });
-  renderComps();
-});
-
-// Manual comps
-const compForm = $<HTMLFormElement>('compForm');
-(compForm.elements.namedItem('date') as HTMLInputElement).value = new Date().toISOString().slice(0, 10);
-compForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const fd = new FormData(compForm);
-  const price = parseFloat(String(fd.get('price')).replace(/[$,\s]/g, ''));
-  if (!(price > 0)) { toast('Enter a price.'); return; }
-  comps.push({ price, date: String(fd.get('date') || ''), source: String(fd.get('source')), note: String(fd.get('note') || '') });
-  (compForm.elements.namedItem('price') as HTMLInputElement).value = '';
-  (compForm.elements.namedItem('note') as HTMLInputElement).value = '';
-  renderComps();
-});
-
-function renderComps() {
-  $('compRows').innerHTML = comps.map((c, i) => `<tr><td>${money(c.price)}</td><td>${esc(c.date)}</td><td>${esc(c.source)}</td><td>${esc(c.note)}</td>
-    <td><button type="button" class="link" data-del="${i}" aria-label="Remove">✕</button></td></tr>`).join('');
-  const v = value(comps, settings.method);
-  $('valuation').innerHTML = v
-    ? `<div class="est">${money(v.estimate)}</div><div class="muted small">Estimated value from ${v.n} comp${v.n === 1 ? '' : 's'} (${v.method}). Range ${money(v.low)} to ${money(v.high)}.</div>`
-    : '<div class="muted small">Add a few recent sold prices to get an estimated value.</div>';
-}
-$('compRows').addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-del]');
-  if (!b) return;
-  comps.splice(Number(b.dataset.del), 1);
-  renderComps();
-});
-
-// ---------------- save / reset ----------------
-function reset() {
-  editingId = null;
-  form.reset();
-  setShot('front', undefined);
-  setShot('back', undefined);
-  comps = [];
-  queryEdited = false;
+function showResult() {
+  show('emptyState', false); show('result', true); show('listingBox', false);
   $('ocrChips').innerHTML = '';
-  $('ocrStatus').textContent = '';
-  onCardChange();
-  renderComps();
+  if (scan) fillForm(scan.card);
 }
-$('resetBtn').addEventListener('click', reset);
+function showEmpty() { show('emptyState', true); show('result', false); show('liveValue', false); showShots(); }
+function renderAll() {
+  if (!scan) return showEmpty();
+  showShots(); fillForm(scan.card); renderComps(); renderValue();
+  const q = buildQuery(scan.card);
+  renderSources(q);
+  $('queryOut').textContent = q ? `Search: ${q}` : '';
+  show('updateBtn', scan.edited);
+  work(scan.aiSummary ?? '');
+}
 
+function renderRecent() {
+  const items = recent.filter((r) => r !== scan);
+  show('recentBox', items.length > 0);
+  $('recent').innerHTML = items.map((r) => {
+    const v = computeValue(r);
+    return `<button class="recent-item" data-recent="${r.id}">
+      ${r.front ? `<img src="${r.front}" alt="" />` : ''}
+      <span><b>${esc(r.card.player || 'Unidentified')}</b><br><span class="muted small">${esc([r.card.year, r.card.set].filter(Boolean).join(' '))}</span><br>
+      <span class="est-sm">${v ? money(v.est) : ''}</span>${r.saved ? ' <span class="muted small">saved</span>' : ''}</span></button>`;
+  }).join('');
+}
+$('recent').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-recent]');
+  if (!b) return;
+  const r = recent.find((x) => x.id === b.dataset.recent);
+  if (!r) return;
+  gen++;
+  archiveCurrent();
+  scan = r;
+  state = 'done';
+  showResult(); renderAll(); renderRecent();
+});
+
+$('nextBtn').addEventListener('click', () => {
+  gen++;
+  archiveCurrent();
+  // don't immediately re-capture the card that's still in view
+  for (const g of [scan?.frontSig, scan?.backSig]) if (g) ignored.push(g);
+  ignored = ignored.slice(-6);
+  scan = null;
+  state = 'search';
+  showEmpty();
+  renderRecent();
+  setStatus('Looking for a card…');
+});
+
+// ======================= collection =======================
 $('saveBtn').addEventListener('click', async () => {
-  const card = getCard();
-  if (!card.player && !card.set && !front) { toast('Nothing to save yet.'); return; }
-  const v = value(comps, settings.method);
+  if (!scan) return;
+  scan.card = readForm();
+  const v = computeValue(scan);
   const rec: SavedCard = {
-    id: editingId ?? crypto.randomUUID(),
-    created: new Date().toISOString(),
-    card, query: currentQuery(), comps: [...comps], estimate: v?.estimate,
-    front: front ? await shrink(front) : undefined,
-    back: back ? await shrink(back) : undefined,
+    id: scan.id, created: new Date().toISOString(), card: scan.card, query: buildQuery(scan.card),
+    comps: scan.comps, estimate: v?.est,
+    front: scan.front ? await shrink(scan.front) : undefined,
+    back: scan.back ? await shrink(scan.back) : undefined,
   };
   await putCard(rec);
-  toast('Saved to collection.');
-  reset();
+  scan.saved = true;
+  toast('Added to your collection.');
   updateCount();
 });
 
-// ---------------- collection ----------------
 async function updateCount() {
   const cards = await allCards();
   $('collCount').textContent = String(cards.length);
   return cards;
 }
-
 async function renderCollection() {
   const cards = await updateCount();
   const total = cards.reduce((a, c) => a + (c.estimate ?? 0), 0);
@@ -334,61 +502,118 @@ async function renderCollection() {
           <div class="est-sm">${c.estimate ? money(c.estimate) : '<span class="muted">No value yet</span>'} <span class="muted small">${c.comps.length} comps</span></div>
           <div class="row"><button class="small" data-open="${c.id}">Open</button><button class="small link" data-remove="${c.id}">Delete</button></div>
         </div></div>`).join('')
-    : '<p class="muted">No cards saved yet. Scan one on the Scan tab.</p>';
+    : '<p class="muted">No cards saved yet.</p>';
 }
 $('collection').addEventListener('click', async (e) => {
   const t = e.target as HTMLElement;
   const openId = t.closest<HTMLElement>('[data-open]')?.dataset.open;
   const delId = t.closest<HTMLElement>('[data-remove]')?.dataset.remove;
   if (delId) {
-    if (confirm('Delete this card from your collection?')) { await deleteCard(delId); renderCollection(); }
+    const b = t.closest<HTMLButtonElement>('button')!;
+    if (b.dataset.confirm) { await deleteCard(delId); renderCollection(); }
+    else { b.dataset.confirm = '1'; b.textContent = 'Tap again to delete'; }
   } else if (openId) {
     const c = (await allCards()).find((x) => x.id === openId);
     if (!c) return;
-    reset();
-    editingId = c.id;
-    form.reset();
-    setCard(c.card);
-    setShot('front', c.front);
-    setShot('back', c.back);
-    comps = [...c.comps];
-    queryOut.value = c.query; queryEdited = c.query !== buildQuery(c.card);
-    renderSources();
-    renderComps();
-    document.querySelector<HTMLButtonElement>('.tabs button[data-tab="scan"]')!.click();
+    gen++;
+    archiveCurrent();
+    scan = { id: c.id, front: c.front, back: c.back, card: c.card, sport: '', cert: '', comps: c.comps, edited: false, saved: true };
+    state = 'done';
+    goTab('scan');
+    showResult(); renderAll(); renderRecent();
   }
 });
-
 $('exportBtn').addEventListener('click', async () => {
   const cards = await allCards();
   const head = ['Year', 'Set', 'Player', 'Number', 'Parallel', 'Grader', 'Grade', 'Estimated value', 'Comps', 'Comp prices', 'Search query', 'Saved'];
   const q = (s: unknown) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = cards.map((c) => [c.card.year, c.card.set, c.card.player, c.card.number, c.card.parallel, c.card.grader, c.card.grade,
     c.estimate?.toFixed(2) ?? '', c.comps.length, c.comps.map((x) => x.price.toFixed(2)).join('; '), c.query, c.created.slice(0, 10)].map(q).join(','));
-  const blob = new Blob([[head.map(q).join(','), ...rows].join('\n')], { type: 'text/csv' });
+  download(new Blob([[head.map(q).join(','), ...rows].join('\n')], { type: 'text/csv' }), `autovalview-collection-${today()}.csv`);
+});
+function download(blob: Blob, name: string) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `autovalview-collection-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = name;
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// ======================= eBay listing =======================
+function renderListing() {
+  if (!scan) return;
+  const v = computeValue(scan);
+  const l = buildListing(readForm(), scan.sport, scan.cert, v?.est ?? 0);
+  $<HTMLInputElement>('lTitle').value = l.title;
+  $('titleLen').textContent = `${l.title.length}/80`;
+  if (!$<HTMLInputElement>('lPrice').dataset.touched) $<HTMLInputElement>('lPrice').value = l.price ? l.price.toFixed(2) : '';
+  $<HTMLInputElement>('lCond').value = l.condition;
+  $('lSpecs').innerHTML = l.specifics.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('');
+  $<HTMLTextAreaElement>('lDesc').value = l.description;
+}
+$('listBtn').addEventListener('click', () => {
+  const box = $('listingBox');
+  const opening = box.classList.contains('hidden');
+  delete $<HTMLInputElement>('lPrice').dataset.touched;
+  if (opening) renderListing();
+  box.classList.toggle('hidden', !opening);
+  if (opening) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+$('lPrice').addEventListener('input', () => ($<HTMLInputElement>('lPrice').dataset.touched = '1'));
+$('lTitle').addEventListener('input', () => ($('titleLen').textContent = `${$<HTMLInputElement>('lTitle').value.length}/80`));
+async function copy(text: string, what: string) {
+  try { await navigator.clipboard.writeText(text); toast(`${what} copied.`); } catch { toast('Copy was blocked by the browser.'); }
+}
+$('copyTitle').addEventListener('click', () => copy($<HTMLInputElement>('lTitle').value, 'Title'));
+$('copyDesc').addEventListener('click', () => {
+  const specs = [...$('lSpecs').querySelectorAll('tr')].map((r) => `${r.cells[0].textContent}: ${r.cells[1].textContent}`).join('\n');
+  copy(`${$<HTMLTextAreaElement>('lDesc').value}\n\n${specs}`, 'Description');
+});
+$('dlPhotos').addEventListener('click', async () => {
+  if (!scan) return;
+  const base = buildQuery(scan.card).replace(/[^\w]+/g, '-').slice(0, 60) || 'card';
+  for (const [img, side] of [[scan.front, 'front'], [scan.back, 'back']] as const) {
+    if (img) download(await (await fetch(img)).blob(), `${base}-${side}.jpg`);
+  }
+});
+$<HTMLAnchorElement>('openEbay').href = EBAY_SELL_URL;
+
+// ======================= upload =======================
+$<HTMLInputElement>('uploadInput').addEventListener('change', async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  archiveCurrent();
+  scan = { id: crypto.randomUUID(), front: await fileToDataUrl(f), card: blankCard(), sport: '', cert: '', comps: [], edited: false, saved: false };
+  input.value = '';
+  showShots();
+  analyze();
 });
 
-// ---------------- settings ----------------
-$<HTMLInputElement>('scpToken').value = settings.token;
-$<HTMLSelectElement>('valMethod').value = settings.method;
+// ======================= settings =======================
+function loadSettings() {
+  $<HTMLInputElement>('apiKey').value = settings.apiKey;
+  $<HTMLSelectElement>('model').value = settings.model;
+  $<HTMLInputElement>('scpToken').value = settings.token;
+  $<HTMLInputElement>('captureBack').checked = settings.captureBack;
+  $<HTMLSelectElement>('valMethod').value = settings.method;
+  const needsSetup = !settings.apiKey && !settings.token;
+  show('setupHint', needsSetup);
+  show('setupDot', needsSetup);
+}
 $('saveSettings').addEventListener('click', () => {
+  settings.apiKey = $<HTMLInputElement>('apiKey').value.trim();
+  settings.model = $<HTMLSelectElement>('model').value;
   settings.token = $<HTMLInputElement>('scpToken').value.trim();
+  settings.captureBack = $<HTMLInputElement>('captureBack').checked;
   settings.method = $<HTMLSelectElement>('valMethod').value as typeof settings.method;
   $('settingsMsg').textContent = 'Saved.';
   setTimeout(() => ($('settingsMsg').textContent = ''), 2000);
-  renderComps();
-  scheduleScp();
+  loadSettings();
+  renderValue();
 });
 
-// ---------------- init ----------------
-refreshCameraList().catch(() => {});
-setShot('front', undefined);
-setShot('back', undefined);
-onCardChange();
-renderComps();
+// ======================= init =======================
+loadSettings();
 updateCount();
+refreshCameraList().catch(() => {}).then(start);
