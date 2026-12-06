@@ -131,29 +131,51 @@ const REPORT_TOOL: Anthropic.Beta.BetaTool = {
   },
 };
 
+const ebaySoldUrl = (q: string) =>
+  `https://www.ebay.com/sch/i.html?_nkw=${encodeURIComponent(q)}&_sacat=261328&LH_Sold=1&LH_Complete=1&_sop=13&_ipg=120`;
+
 export async function researchComps(apiKey: string, model: string, query: string, card: Card, signal?: AbortSignal): Promise<CompResearch> {
+  try {
+    return await runResearch(apiKey, model, query, card, true, signal);
+  } catch (e) {
+    // Some networks or accounts can't use web fetch; fall back to web search only.
+    if (e instanceof Anthropic.BadRequestError && /web_fetch/i.test(e.message)) return runResearch(apiKey, model, query, card, false, signal);
+    throw e;
+  }
+}
+
+async function runResearch(apiKey: string, model: string, query: string, card: Card, useFetch: boolean, signal?: AbortSignal): Promise<CompResearch> {
   const c = client(apiKey);
   const grade = card.grader ? `${card.grader} ${card.grade}` : 'raw (ungraded)';
+  const soldQuery = [card.year, card.set, card.player, card.number, card.parallel.replace(/\b(base|insert)\b/gi, ''), card.grader ? `${card.grader} ${card.grade}` : '']
+    .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const today = new Date().toISOString().slice(0, 10);
   const messages: Anthropic.Beta.BetaMessageParam[] = [{
     role: 'user',
     content:
-      `Find recent SOLD prices (not active listings) for this sports card and estimate its value.\n` +
+      `Today is ${today}. Find what this sports card has actually SOLD for recently, then estimate its value.\n` +
       `Card: ${query}\nCondition: ${grade}\n\n` +
-      'Search sold-sales sources such as eBay sold listings, 130point, SportsCardsPro/PriceCharting, PSA Auction Prices Realized, ' +
-      'Card Ladder, Goldin and Fanatics Collect. Prefer sales from the last 90 days. Only count the same card, same parallel, ' +
-      'and same grade (or raw) as grade matches. Each comp must be one individual sale with its own price; put averages, ranges, ' +
-      'guide values and asking prices in the summary instead. If you find no exact sales, include the closest sales (other grades or parallels) ' +
-      'with grade_match false. Also collect current asking prices of active listings for the same card and grade (eBay, COMC, etc.) ' +
-      'and their average; these matter most when there are no recent sales. Then call report_comps once with up to 12 comps, ' +
-      'up to 8 listings, and your estimate.',
+      (useFetch
+        ? `Step 1: fetch this eBay sold-listings page (newest first) and read the sold items with their sold dates and prices:\n${ebaySoldUrl(soldQuery)}\n` +
+          'If it returns nothing useful, try a shorter version of the search on the same URL pattern (drop the parallel or the year).\n' +
+          'Step 2: use web search for more recent sold data (130point, PSA Auction Prices, Card Ladder, Goldin, Fanatics Collect) only if eBay gave fewer than 5 matching sales.\n'
+        : 'Search sold-sales sources (eBay sold listings, 130point, PSA Auction Prices, Card Ladder, Goldin, Fanatics Collect).\n') +
+      'Rules: Only count the exact same card: same year, set, card number and parallel/color, and same grade (raw means ungraded only). ' +
+      'Sales from the last 90 days matter most; always give the sold date (YYYY-MM-DD) when it is shown. ' +
+      'Each comp must be one individual sale; ignore best-offer list prices and lots. Put averages, guide values and asking prices in the summary. ' +
+      'If you find no exact sales, include the closest sales with grade_match false. Also collect current asking prices of active listings ' +
+      'for the same card and grade and their average. Base the estimate on the most recent matching sales, not older ones. ' +
+      'Then call report_comps once with up to 15 comps (newest first), up to 8 listings, and your estimate.',
   }];
-  for (let turn = 0; turn < 4; turn++) {
+  const tools: Anthropic.Beta.BetaToolUnion[] = [{ type: 'web_search_20260318', name: 'web_search', max_uses: 6 }, REPORT_TOOL];
+  if (useFetch) tools.unshift({ type: 'web_fetch_20260318', name: 'web_fetch', max_uses: 4 });
+  for (let turn = 0; turn < 5; turn++) {
     const msg = await c.beta.messages.create({
       model,
       max_tokens: 16000,
       ...FALLBACK,
       output_config: { effort: 'medium' },
-      tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 8 }, REPORT_TOOL],
+      tools,
       tool_choice: { type: 'auto' },
       messages,
     }, { signal });
@@ -161,7 +183,7 @@ export async function researchComps(apiKey: string, model: string, query: string
     const call = msg.content.find((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use' && b.name === 'report_comps');
     if (call) return call.input as CompResearch;
     messages.push({ role: 'assistant', content: msg.content });
-    if (msg.stop_reason === 'pause_turn') continue; // long web search turn: let it resume
+    if (msg.stop_reason === 'pause_turn') continue; // long web turn: let it resume
     messages.push({ role: 'user', content: 'Now call report_comps with what you found.' });
   }
   throw new Error('No comps were reported.');

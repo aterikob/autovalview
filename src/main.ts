@@ -349,11 +349,28 @@ function work(text: string, warn = false) {
 }
 
 /** Final number: matching sold comps, then the AI estimate, then the price guide, then asking prices, then near-match sales. */
+function daysAgo(d: string) { const t = Date.parse(d); return isNaN(t) ? Infinity : (Date.now() - t) / 864e5; }
+function fmtDate(d: string) { const t = Date.parse(d); return isNaN(t) ? d : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); }
+
+/** Which matching sales to value from: the last 90 days if there are 2+, else the 5 most recent dated ones, else all. */
+function pickRecent(matching: Comp[]) {
+  const dated = matching.filter((c) => c.date && isFinite(daysAgo(c.date))).sort((a, b) => b.date.localeCompare(a.date));
+  const recent = dated.filter((c) => daysAgo(c.date) <= 90);
+  if (recent.length >= 2) return { use: recent, note: `${recent.length} sales in the last 90 days` };
+  if (dated.length) return { use: dated.slice(0, 5), note: `the ${Math.min(5, dated.length)} most recent sales (none in the last 90 days)` };
+  return { use: matching, note: `${matching.length} sales without dates` };
+}
+
 function computeValue(s: Scan) {
-  const matching = s.comps.filter((c) => c.match !== false);
-  const v = value(matching, settings.method);
+  const all = s.comps.filter((c) => c.match !== false);
+  const pick = pickRecent(all);
+  const matching = pick.use;
+  const v0 = value(matching, settings.method);
+  const last = [...all].filter((c) => c.date).sort((a, b) => b.date.localeCompare(a.date))[0];
+  const lastTxt = last ? ` Last sold ${money(last.price)} on ${fmtDate(last.date)}.` : '';
+  const v = v0 ? { ...v0, n: v0.n } : null;
+  if (v && v.n >= 2) return { est: v.estimate, label: 'Estimated value', detail: `Median of ${pick.note}, ${money(v.low)} to ${money(v.high)}.${lastTxt}${s.askAvg ? ` Listed now for about ${money(s.askAvg)}.` : ''}`, conf: pick.note.startsWith('the') || pick.note.includes('without') ? 'low' : v.n >= 5 ? 'high' : 'medium' };
   const ask = s.askAvg ? ` Listed now for about ${money(s.askAvg)}.` : '';
-  if (v && v.n >= 2) return { est: v.estimate, label: 'Estimated value', detail: `From ${v.n} matching sales (${v.method}), ${money(v.low)} to ${money(v.high)}.${ask}`, conf: v.n >= 5 ? 'high' : 'medium' };
   if (s.aiEstimate) return { est: s.aiEstimate, label: 'Estimated value', detail: `Based on limited sales data.${s.scpPrice ? ` SportsCardsPro guide: ${money(s.scpPrice)}.` : ''}${ask}`, conf: s.aiConfidence ?? 'low' };
   if (s.scpPrice) return { est: s.scpPrice, label: 'Price guide value', detail: `SportsCardsPro guide: ${s.scpLabel}.${ask}`, conf: 'medium' };
   if (v) return { est: v.estimate, label: 'Estimated value', detail: `From 1 matching sale.${ask}`, conf: 'low' };
